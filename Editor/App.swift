@@ -45,6 +45,9 @@ final class Document {
     var language: SyntaxLanguage = .plain
     var syntaxGeneration = 0
     let syntaxWorker = LatestWorkQueue()
+    let metricsWorker = LatestWorkQueue()
+    var metricsGeneration = 0
+    var metrics: TextMetrics? = TextMetrics("")
     var dirty = false
     var title: String { (url?.lastPathComponent ?? "未命名") + (dirty ? " •" : "") }
 }
@@ -180,7 +183,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard let text = TextFileCodec.decode(original, as: format) else { let alert = NSAlert(); alert.messageText = "无法按所选编码无损读取"; alert.runModal(); return }
         if doc.dirty { let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "放弃当前未保存的更改？"; alert.informativeText = "重新读取将使用打开或上次保存时的文件内容。"; alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "放弃更改"); guard alert.runModal() == .alertSecondButtonReturn else { return } }
         editor.string = text; editor.undoManager?.removeAllActions(); doc.format = format; doc.dirty = TextFileCodec.encode(text, format: format) != original
-        scheduleSyntax(editor: editor, document: doc); clearSQLHighlight(editor); refresh(); scheduleRecovery()
+        scheduleSyntax(editor: editor, document: doc); scheduleMetrics(editor: editor, document: doc); clearSQLHighlight(editor); refresh(); scheduleRecovery()
     }
     @objc func convertLineEndings(_ sender: NSMenuItem) {
         guard editors.indices.contains(current), LineEnding.allCases.indices.contains(sender.tag) else { return }
@@ -310,7 +313,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 guard properties.isRegularFile == true else { throw NSError(domain: "NoteMac", code: 4, userInfo: [NSLocalizedDescriptionKey: "请选择普通文本文件。"] ) }
                 let data = try Data(contentsOf: url)
                 guard let pair = TextFileCodec.decode(data) else { throw NSError(domain: "NoteMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法识别文件编码"]) }
-                newDocument(nil); let doc = documents[current]; doc.url = url; doc.format = pair.1; doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url); editors[current].string = pair.0; scheduleSyntax(editor: editors[current], document: doc); refresh()
+                newDocument(nil); let doc = documents[current]; doc.url = url; doc.format = pair.1; doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url); editors[current].string = pair.0; scheduleSyntax(editor: editors[current], document: doc); scheduleMetrics(editor: editors[current], document: doc); refresh()
             } catch { NSAlert(error: error).runModal() }
         }
     }
@@ -343,7 +346,19 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func closeTab(_ sender: Any?) { let i = current; guard confirm(i) else { return }; tabs.removeTabViewItem(tabs.tabViewItem(at: i)); documents.remove(at: i); editors.remove(at: i); if documents.isEmpty { newDocument(nil) }; refresh(); scheduleRecovery() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { for i in documents.indices where !confirm(i) { return .terminateCancel }; recoveryTimer?.invalidate(); persistRecovery(documents: [], synchronous: true); return .terminateNow }
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
-    func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); scheduleSyntax(editor: editor, document: documents[i]); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh(); scheduleRecovery() }
+    func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); scheduleSyntax(editor: editor, document: documents[i]); scheduleMetrics(editor: editor, document: documents[i]); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh(); scheduleRecovery() }
+    func scheduleMetrics(editor: NSTextView, document: Document) {
+        document.metricsGeneration += 1; document.metrics = nil
+        let generation = document.metricsGeneration, snapshot = editor.string
+        document.metricsWorker.submit(after: 0.08) { [weak self, weak editor, weak document] in
+            let index = TextMetrics(snapshot)
+            DispatchQueue.main.async { [weak self, weak editor, weak document] in
+                guard let self, let editor, let document, document.metricsGeneration == generation else { return }
+                document.metrics = index
+                if self.editors.indices.contains(self.current), self.editors[self.current] === editor { self.updateStatus() }
+            }
+        }
+    }
     func scheduleRecovery() {
         guard recoveryTimer == nil else { return }
         recoveryTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in self?.recoveryTimer = nil; self?.saveRecovery() }
@@ -368,14 +383,23 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         do {
             let snapshot = try RecoveryStore.load(from: url)
             guard !snapshot.documents.isEmpty else { let alert = NSAlert(); alert.messageText = "此备份没有未保存的文档"; alert.runModal(); return }
-            for saved in snapshot.documents { newDocument(nil); let i = current; editors[i].string = saved.text; documents[i].dirty = true; editors[i].undoManager?.removeAllActions(); scheduleSyntax(editor: editors[i], document: documents[i]) }
+            for saved in snapshot.documents { newDocument(nil); let i = current; editors[i].string = saved.text; documents[i].dirty = true; editors[i].undoManager?.removeAllActions(); scheduleSyntax(editor: editors[i], document: documents[i]); scheduleMetrics(editor: editors[i], document: documents[i]) }
             refresh(); scheduleRecovery()
         } catch { NSAlert(error: error).runModal() }
     }
     func textViewDidChangeSelection(_ notification: Notification) { if let editor = notification.object as? NSTextView { highlightSQL(editor, allowValue: false) }; updateStatus() }
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) { for editor in editors { clearSQLHighlight(editor) }; updateStatus() }
     func refresh() { for i in documents.indices { tabs.tabViewItem(at: i).label = documents[i].title }; updateStatus() }
-    func updateStatus() { guard !documents.isEmpty, current < editors.count else { return }; let text = editors[current].string as NSString; let pos = min(editors[current].selectedRange().location, text.length); let prefix = LineEnding.convert(text.substring(to: pos), to: .unix); let parts = prefix.components(separatedBy: "\n"); let line = parts.count; let col = (parts.last ?? "").count + 1; let lines = LineEnding.convert(editors[current].string, to: .unix).components(separatedBy: "\n").count; let eol = LineEnding.description(editors[current].string); status.stringValue = "  \(documents[current].language.rawValue)       |       长度：\(text.length)    行数：\(lines)       |       行：\(line)    列：\(col)    选中：\(editors[current].selectedRange().length)       |       \(eol)       |       \(TextFileCodec.label(documents[current].format))       |       INS" }
+    func updateStatus() {
+        guard documents.indices.contains(current), editors.indices.contains(current) else { return }
+        let editor = editors[current], document = documents[current], text = editor.string as NSString, selected = editor.selectedRange()
+        guard let metrics = document.metrics, metrics.length == text.length else {
+            status.stringValue = "  \(document.language.rawValue)       |       长度：\(text.length)    行列统计中…       |       \(TextFileCodec.label(document.format))"
+            return
+        }
+        let pos = metrics.position(in: text, offset: selected.location)
+        status.stringValue = "  \(document.language.rawValue)       |       长度：\(text.length)    行数：\(metrics.starts.count)       |       行：\(pos.line)    列：\(pos.column)    选中：\(selected.length)       |       \(metrics.lineEnding)       |       \(TextFileCodec.label(document.format))       |       INS"
+    }
 }
 
 extension NSMenuItem {
