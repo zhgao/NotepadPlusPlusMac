@@ -110,6 +110,41 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         sm.addItem(withTitle: "高亮光标所在列或值", action: #selector(highlightAtCaret(_:)), keyEquivalent: "")
         let language = NSMenuItem(); bar.addItem(language); let lm = NSMenu(title: "语言"); language.submenu = lm
         for (index, value) in SyntaxLanguage.allCases.enumerated() { let item = NSMenuItem(title: value.rawValue, action: #selector(setLanguage(_:)), keyEquivalent: ""); item.tag = index; lm.addItem(item) }
+        let encodingItem = NSMenuItem(); bar.addItem(encodingItem); let encodingMenu = NSMenu(title: "编码"); encodingItem.submenu = encodingMenu
+        for (title, action) in [("转换保存编码", #selector(convertEncoding(_:))), ("按编码重新读取", #selector(reopenEncoding(_:)))] {
+            let root = NSMenuItem(title: title, action: nil, keyEquivalent: ""); let submenu = NSMenu(title: title)
+            for (index, format) in TextFileCodec.Format.allCases.enumerated() { let item = NSMenuItem(title: TextFileCodec.label(format), action: action, keyEquivalent: ""); item.tag = index; submenu.addItem(item) }
+            root.submenu = submenu; encodingMenu.addItem(root)
+        }
+        let endingItem = NSMenuItem(); bar.addItem(endingItem); let endingMenu = NSMenu(title: "换行"); endingItem.submenu = endingMenu
+        for (index, ending) in LineEnding.allCases.enumerated() { let item = NSMenuItem(title: "转换为 \(ending.rawValue)", action: #selector(convertLineEndings(_:)), keyEquivalent: ""); item.tag = index; endingMenu.addItem(item) }
+    }
+    @objc func convertEncoding(_ sender: NSMenuItem) {
+        guard documents.indices.contains(current), TextFileCodec.Format.allCases.indices.contains(sender.tag) else { return }
+        let doc = documents[current], format = TextFileCodec.Format.allCases[sender.tag]
+        guard format != doc.format else { return }
+        guard TextFileCodec.encode(editors[current].string, format: format) != nil else {
+            let alert = NSAlert(); alert.messageText = "无法无损转换编码"; alert.informativeText = "当前文本包含目标编码无法表示的字符。"; alert.runModal(); return
+        }
+        doc.format = format; doc.dirty = true; refresh()
+    }
+    @objc func reopenEncoding(_ sender: NSMenuItem) {
+        guard documents.indices.contains(current), TextFileCodec.Format.allCases.indices.contains(sender.tag) else { return }
+        let doc = documents[current], editor = editors[current], format = TextFileCodec.Format.allCases[sender.tag]
+        guard let original = doc.diskSnapshot else { let alert = NSAlert(); alert.messageText = "没有原始文件可重新读取"; alert.runModal(); return }
+        guard let text = TextFileCodec.decode(original, as: format) else { let alert = NSAlert(); alert.messageText = "无法按所选编码无损读取"; alert.runModal(); return }
+        if doc.dirty { let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "放弃当前未保存的更改？"; alert.informativeText = "重新读取将使用打开或上次保存时的文件内容。"; alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "放弃更改"); guard alert.runModal() == .alertSecondButtonReturn else { return } }
+        editor.string = text; editor.undoManager?.removeAllActions(); doc.format = format; doc.dirty = TextFileCodec.encode(text, format: format) != original
+        scheduleSyntax(editor: editor, document: doc); clearSQLHighlight(editor); refresh()
+    }
+    @objc func convertLineEndings(_ sender: NSMenuItem) {
+        guard editors.indices.contains(current), LineEnding.allCases.indices.contains(sender.tag) else { return }
+        let editor = editors[current], old = editor.string
+        let converted = LineEnding.convert(old, to: LineEnding.allCases[sender.tag])
+        guard old != converted else { return }
+        let range = NSRange(location: 0, length: (old as NSString).length)
+        guard editor.shouldChangeText(in: range, replacementString: converted) else { return }
+        editor.textStorage?.replaceCharacters(in: range, with: converted); editor.didChangeText()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(toggleWrap(_:)) { menuItem.state = wrapsLines ? .on : .off }
@@ -182,7 +217,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func goToLine(_ sender: Any?) {
         guard !editors.isEmpty else { return }
         let editor = editors[current], text = editor.string as NSString
-        let count = editor.string.components(separatedBy: "\n").count
+        let count = LineEnding.convert(editor.string, to: .unix).components(separatedBy: "\n").count
         let alert = NSAlert(); alert.messageText = "跳转到行"; alert.informativeText = "输入行号（1–\(count)）"
         let field = NSTextField(string: "1"); field.frame = NSRect(x: 0, y: 0, width: 200, height: 24); alert.accessoryView = field
         alert.addButton(withTitle: "跳转"); alert.addButton(withTitle: "取消"); alert.window.initialFirstResponder = field
@@ -253,7 +288,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     func textViewDidChangeSelection(_ notification: Notification) { if let editor = notification.object as? NSTextView { highlightSQL(editor, allowValue: false) }; updateStatus() }
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) { for editor in editors { clearSQLHighlight(editor) }; updateStatus() }
     func refresh() { for i in documents.indices { tabs.tabViewItem(at: i).label = documents[i].title }; updateStatus() }
-    func updateStatus() { guard !documents.isEmpty, current < editors.count else { return }; let text = editors[current].string as NSString; let pos = min(editors[current].selectedRange().location, text.length); let prefix = text.substring(to: pos); let parts = prefix.components(separatedBy: "\n"); let line = parts.count; let col = (parts.last ?? "").count + 1; let lines = editors[current].string.components(separatedBy: "\n").count; let eol = editors[current].string.contains("\r\n") ? "Windows (CR LF)" : "Unix (LF)"; status.stringValue = "  \(documents[current].language.rawValue)       |       长度：\(text.length)    行数：\(lines)       |       行：\(line)    列：\(col)    选中：\(editors[current].selectedRange().length)       |       \(eol)       |       \(TextFileCodec.label(documents[current].format))       |       INS" }
+    func updateStatus() { guard !documents.isEmpty, current < editors.count else { return }; let text = editors[current].string as NSString; let pos = min(editors[current].selectedRange().location, text.length); let prefix = LineEnding.convert(text.substring(to: pos), to: .unix); let parts = prefix.components(separatedBy: "\n"); let line = parts.count; let col = (parts.last ?? "").count + 1; let lines = LineEnding.convert(editors[current].string, to: .unix).components(separatedBy: "\n").count; let eol = LineEnding.description(editors[current].string); status.stringValue = "  \(documents[current].language.rawValue)       |       长度：\(text.length)    行数：\(lines)       |       行：\(line)    列：\(col)    选中：\(editors[current].selectedRange().length)       |       \(eol)       |       \(TextFileCodec.label(documents[current].format))       |       INS" }
 }
 
 extension NSMenuItem {

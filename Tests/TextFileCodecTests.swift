@@ -10,6 +10,10 @@ import Foundation
             precondition(TextFileCodec.encode(decoded, format: detected) == bytes)
         }
         precondition(TextFileCodec.decode(Data([0xEF, 0xBB, 0xBF, 0xFF])) == nil)
+        let chinese = Data([0xD6, 0xD0, 0xCE, 0xC4])
+        precondition(TextFileCodec.decode(chinese, as: .gb18030) == "中文")
+        precondition(TextFileCodec.decode(chinese, as: .utf8) == nil)
+        precondition(TextFileCodec.encode("😀", format: .gb18030) != nil)
         print("Text file encoding round trips passed")
     }
 }
