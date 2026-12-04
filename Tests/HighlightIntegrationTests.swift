@@ -24,6 +24,13 @@ import AppKit
         document.language = .plain; delegate.scheduleSyntax(editor: editor, document: document)
         precondition(editor.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil) == nil)
         precondition(editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: value.location, effectiveRange: nil) != nil)
+        editor.string = "let x = 42 // return"; document.language = .swift
+        delegate.scheduleSyntax(editor: editor, document: document)
+        let swiftDeadline = Date().addingTimeInterval(3)
+        while Date() < swiftDeadline && editor.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil) == nil {
+            _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        precondition(editor.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil) != nil)
         print("Syntax and SQL highlight integration passed")
     }
 }
