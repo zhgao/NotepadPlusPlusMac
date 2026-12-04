@@ -1,0 +1,19 @@
+# Windows Notepad++ 功能对照
+
+阶段目标：以 Windows 版 Notepad++ 为基准，逐项实现并验证 macOS 对应能力；保留 SQL 列值关联高亮。此表是工作清单，不表示已达到完整兼容。
+
+参考：[官方功能说明](https://github.com/notepad-plus-plus/notepad-plus-plus/wiki/Features)、[界面手册](https://github.com/notepad-plus-plus/npp-usermanual/blob/master/content/docs/user-interface.md)、[语言支持](https://github.com/notepad-plus-plus/npp-usermanual/blob/master/content/docs/programing-languages.md)。
+
+| 功能 | 当前状态 | 主要缺口 |
+| --- | --- | --- |
+| 文档和标签 | 部分 | 会话恢复、标签管理、拖放、文件监测、自动保存与异常恢复 |
+| 编辑 | 部分 | 多选区、列编辑、行操作、缩进、补全、书签、宏 |
+| 查找和替换 | 部分 | 正则、文件内及跨文件搜索、搜索结果管理、行为验证 |
+| 语言和语法 | 缺失 | 多语言语法着色、折叠、语言选择、用户自定义语言 |
+| 编码与换行 | 部分 | 手动编码选择与转换、换行转换、检测和往返覆盖测试 |
+| 视图与外观 | 部分 | 分屏、文档地图、主题、缩放、界面配置 |
+| 项目与工具 | 缺失 | 文件夹工作区、插件机制、运行命令、比较及打印 |
+| 性能与可靠性 | 部分 | 大文件性能、内存控制、异常恢复、保存竞争条件、系统测试 |
+| SQL 列值关联高亮 | 部分 | 方言及边界兼容、大文件性能、Windows 插件功能回归 |
+
+“部分”表示仅有原型或有限验证，不能视为与 Windows 版等效。插件涉及 Windows DLL 与 macOS 平台差异，需要设计兼容方案，不能假定直接加载 Windows 插件。
