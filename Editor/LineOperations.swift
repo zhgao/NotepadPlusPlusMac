@@ -41,7 +41,7 @@ enum LineOperations {
         guard range.length > 0 else { return nil }
         return Edit(range: range, replacement: "", selection: NSRange(location: range.location, length: 0))
     }
-    static func indent(_ string: String, selection: NSRange, remove: Bool, spacesPerTab: Int = 4) -> Edit? {
+    static func indent(_ string: String, selection: NSRange, remove: Bool, spacesPerTab: Int = 4, useSpaces: Bool = false) -> Edit? {
         let text = string as NSString
         guard let range = lineRange(text, selection: selection), spacesPerTab > 0 else { return nil }
         var changes: [(position: Int, removed: Int, inserted: String)] = []
@@ -52,7 +52,7 @@ enum LineOperations {
                 if position < text.length && text.character(at: position) == 9 { count = 1 }
                 else { while count < spacesPerTab && position + count < text.length && text.character(at: position + count) == 32 { count += 1 } }
                 if count > 0 { changes.append((position, count, "")) }
-            } else { changes.append((position, 0, "\t")) }
+            } else { changes.append((position, 0, useSpaces ? String(repeating: " ", count: spacesPerTab) : "\t")) }
             guard position < NSMaxRange(range) else { break }
             let next = NSMaxRange(text.lineRange(for: NSRange(location: position, length: 0)))
             guard next > position else { break }; position = next

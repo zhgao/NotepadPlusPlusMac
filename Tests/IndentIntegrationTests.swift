@@ -13,6 +13,25 @@ import AppKit
         editor.insertBacktab(nil); precondition(editor.string == "一\r\ntwo\r\nthree")
         _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
         editor.undoManager?.undo(); precondition(editor.string == "\t一\r\n\ttwo\r\nthree")
+        let suite = "notemac.indent-ui.\(UUID().uuidString)", defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        delegate.indentationDefaults = defaults; delegate.documents[0].dirty = false
+        let before = editor.string, selected = editor.selectedRange()
+        delegate.setIndentationSettings(IndentationSettings(width: 2, useSpaces: true))
+        precondition(!delegate.documents[0].dirty && editor.string == before && editor.selectedRange() == selected)
+        let style = editor.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        let spaceWidth = (" " as NSString).size(withAttributes: [.font: editor.font!]).width
+        precondition(abs((style?.defaultTabInterval ?? 0) - 2 * spaceWidth) < 0.01)
+        editor.string = "a\tb"
+        let layout = editor.layoutManager!, container = editor.textContainer!
+        layout.ensureLayout(for: container)
+        let glyph = layout.glyphIndexForCharacter(at: 2), x = layout.location(forGlyphAt: glyph).x
+        precondition(abs(x - container.lineFragmentPadding - 2 * spaceWidth) < 1, "Tab width not reflected in actual layout: \(x), padding: \(container.lineFragmentPadding), space: \(spaceWidth)")
+        editor.string = "a中"; editor.setSelectedRange(NSRange(location: 2, length: 0)); editor.insertTab(nil)
+        precondition(editor.string == "a中  ")
+        editor.string = "one\ntwo"; editor.setSelectedRange(NSRange(location: 0, length: 7)); editor.insertTab(nil)
+        precondition(editor.string == "  one\n  two")
+        editor.insertBacktab(nil); precondition(editor.string == "one\ntwo")
         print("Multiline indent AppKit tests passed")
     }
 }

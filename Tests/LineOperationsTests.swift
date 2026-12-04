@@ -35,6 +35,10 @@ import Foundation
         let empty = apply("", LineOperations.indent("", selection: NSRange(location: 0, length: 0), remove: false))
         precondition(empty.0 == "\t" && empty.1.location == 1)
         precondition(LineOperations.indent("abc", selection: NSRange(location: 0, length: 0), remove: true) == nil)
+        let twoSpaces = apply("one\ntwo", LineOperations.indent("one\ntwo", selection: NSRange(location: 0, length: 7), remove: false, spacesPerTab: 2, useSpaces: true))
+        precondition(twoSpaces.0 == "  one\n  two")
+        let removeTwo = apply(twoSpaces.0, LineOperations.indent(twoSpaces.0, selection: twoSpaces.1, remove: true, spacesPerTab: 2, useSpaces: true))
+        precondition(removeTwo.0 == "one\ntwo")
         for sample in ["a\nb\n", "a\r\nb\r\nc", "\t中\r b"] {
             let length = (sample as NSString).length
             for start in 0...length { for end in start...length {

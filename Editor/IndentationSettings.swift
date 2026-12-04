@@ -1,0 +1,20 @@
+import Foundation
+
+struct IndentationSettings: Equatable {
+    let width: Int
+    let useSpaces: Bool
+    init(width: Int = 4, useSpaces: Bool = false) { self.width = min(16, max(1, width)); self.useSpaces = useSpaces }
+    static func load(from defaults: UserDefaults) -> IndentationSettings {
+        let raw = defaults.object(forKey: "indentWidth") as? Int ?? 4
+        return IndentationSettings(width: raw, useSpaces: defaults.bool(forKey: "indentUseSpaces"))
+    }
+    func save(to defaults: UserDefaults) { defaults.set(width, forKey: "indentWidth"); defaults.set(useSpaces, forKey: "indentUseSpaces") }
+    func spacesToNextStop(in text: NSString, at position: Int) -> Int {
+        let safe = min(max(0, position), text.length)
+        let start = text.lineRange(for: NSRange(location: safe, length: 0)).location
+        let prefix = text.substring(with: NSRange(location: start, length: safe - start))
+        var column = 0
+        for character in prefix { if character == "\t" { column += width - column % width } else { column += 1 } }
+        return width - column % width
+    }
+}
