@@ -1,11 +1,24 @@
 import Foundation
 import Darwin
+import CryptoKit
 
 struct SavedSession: Codable, Equatable {
-    struct Item: Codable, Equatable { let path: String; let cursor: Int; let language: String }
+    struct Item: Codable, Equatable {
+        let path: String; let cursor: Int; let language: String
+        let bookmarks: [Int]?
+        let bookmarkFingerprint: String?
+        init(path: String, cursor: Int, language: String, bookmarks: [Int]? = nil, bookmarkFingerprint: String? = nil) {
+            self.path = path; self.cursor = cursor; self.language = language
+            self.bookmarks = bookmarks; self.bookmarkFingerprint = bookmarkFingerprint
+        }
+    }
     let version: Int
     let items: [Item]
     let selectedPath: String?
+}
+
+enum SessionFingerprint {
+    static func of(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
 }
 
 final class SessionStore {

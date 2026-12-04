@@ -149,6 +149,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 let safe = cursor < text.length ? text.rangeOfComposedCharacterSequence(at: cursor).location : cursor
                 editor.setSelectedRange(NSRange(location: safe, length: 0))
                 if let language = SyntaxLanguage(rawValue: item.language) { documents[index].language = language; scheduleSyntax(editor: editor, document: documents[index]) }
+                if let lines = item.bookmarks, let fingerprint = item.bookmarkFingerprint, let opened = documents[index].diskSnapshot, SessionFingerprint.of(opened) == fingerprint {
+                    let count = TextMetrics(editor.string).starts.count
+                    for line in Set(lines) where line >= 0 && line < count { documents[index].bookmarks.toggle(line) }
+                    editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
+                }
             }
             if let path = session.selectedPath, let index = documents.firstIndex(where: { $0.url?.path == path }) { tabs.selectTabViewItem(at: index); window.makeFirstResponder(editors[index]) }
             refresh()
@@ -159,7 +164,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard let sessionStore else { return }
         let items = documents.indices.compactMap { i -> SavedSession.Item? in
             guard let url = documents[i].url else { return nil }
-            return SavedSession.Item(path: url.path, cursor: editors[i].selectedRange().location, language: documents[i].language.rawValue)
+            let doc = documents[i], lines = doc.bookmarks.lines.sorted()
+            let fingerprint = !doc.dirty && !lines.isEmpty ? doc.diskSnapshot.map(SessionFingerprint.of) : nil
+            return SavedSession.Item(path: url.path, cursor: editors[i].selectedRange().location, language: doc.language.rawValue, bookmarks: fingerprint == nil ? nil : lines, bookmarkFingerprint: fingerprint)
         }
         let selected = documents.indices.contains(current) ? documents[current].url?.path : nil
         do { try sessionStore.save(SavedSession(version: 1, items: items, selectedPath: selected)) }

@@ -9,18 +9,21 @@ import AppKit
         let first = root.appendingPathComponent("one.txt"), second = root.appendingPathComponent("two.sql")
         try Data("first\nline".utf8).write(to: first); try Data("SELECT 1".utf8).write(to: second)
         var initial: SessionStore? = try SessionStore(directory: root)
-        try initial!.save(SavedSession(version: 1, items: [.init(path: first.path, cursor: 6, language: "普通文本"), .init(path: second.path, cursor: 3, language: "SQL")], selectedPath: first.path)); initial = nil
+        try initial!.save(SavedSession(version: 1, items: [.init(path: first.path, cursor: 6, language: "普通文本", bookmarks: [1, 100, -1, 1], bookmarkFingerprint: SessionFingerprint.of(Data("first\nline".utf8))), .init(path: second.path, cursor: 3, language: "SQL", bookmarks: [0], bookmarkFingerprint: SessionFingerprint.of(Data("old content".utf8)))], selectedPath: first.path)); initial = nil
         let delegate = App(); delegate.sessionDirectoryOverride = root; delegate.recoveryDiscoveryEnabled = false
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         precondition(delegate.documents.count == 3)
         guard let firstIndex = delegate.documents.firstIndex(where: { $0.url?.path == first.path }), let secondIndex = delegate.documents.firstIndex(where: { $0.url?.path == second.path }) else { fatalError("Session documents missing") }
         precondition(delegate.current == firstIndex && delegate.editors[firstIndex].selectedRange().location == 6)
         precondition(delegate.documents[secondIndex].language == .sql)
+        precondition(delegate.documents[firstIndex].bookmarks.lines == [1] && delegate.documents[secondIndex].bookmarks.lines.isEmpty)
         delegate.tabs.selectTabViewItem(at: secondIndex); delegate.editors[secondIndex].setSelectedRange(NSRange(location: 5, length: 0))
         precondition(delegate.applicationShouldTerminate(application) == .terminateNow)
         let bytes = try Data(contentsOf: root.appendingPathComponent("session.json"))
         let saved = try JSONDecoder().decode(SavedSession.self, from: bytes)
         precondition(saved.selectedPath == second.path && saved.items.first(where: { $0.path == second.path })?.cursor == 5)
+        let firstItem = saved.items.first(where: { $0.path == first.path })!
+        precondition(firstItem.bookmarks == [1] && firstItem.bookmarkFingerprint == SessionFingerprint.of(Data("first\nline".utf8)))
         print("Session restore and save integration passed")
     }
 }

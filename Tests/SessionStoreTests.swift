@@ -13,6 +13,11 @@ import Foundation
         let saved = SavedSession(version: 1, items: [.init(path: "/tmp/中文.sql", cursor: 7, language: "SQL"), .init(path: "/tmp/t.txt", cursor: 0, language: "普通文本")], selectedPath: "/tmp/中文.sql")
         try store!.save(saved)
         let loaded = try store!.load(); precondition(loaded == saved)
+        let oldJSON = Data("""
+        {"version":1,"items":[{"path":"/tmp/old.txt","cursor":0,"language":"SQL"}],"selectedPath":null}
+        """.utf8)
+        let old = try JSONDecoder().decode(SavedSession.self, from: oldJSON)
+        precondition(old.items[0].bookmarks == nil && old.items[0].bookmarkFingerprint == nil)
         let attrs = try FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent("session.json").path)
         precondition((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         do { _ = try SessionStore(directory: directory); fatalError("Second writer acquired active lock") } catch {}
