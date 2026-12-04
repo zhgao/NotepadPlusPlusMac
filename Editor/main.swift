@@ -42,6 +42,8 @@ final class Document {
     var text = ""
     var format: TextFileCodec.Format = .utf8
     var diskSnapshot: Data?
+    var language: SyntaxLanguage = .plain
+    var syntaxGeneration = 0
     var dirty = false
     var title: String { (url?.lastPathComponent ?? "未命名") + (dirty ? " •" : "") }
 }
@@ -106,11 +108,38 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let sql = NSMenuItem(); bar.addItem(sql); let sm = NSMenu(title: "SQL"); sql.submenu = sm
         sm.addItem(withTitle: "列值关联高亮", action: #selector(toggleSQLHighlight(_:)), keyEquivalent: "")
         sm.addItem(withTitle: "高亮光标所在列或值", action: #selector(highlightAtCaret(_:)), keyEquivalent: "")
+        let language = NSMenuItem(); bar.addItem(language); let lm = NSMenu(title: "语言"); language.submenu = lm
+        for (index, value) in SyntaxLanguage.allCases.enumerated() { let item = NSMenuItem(title: value.rawValue, action: #selector(setLanguage(_:)), keyEquivalent: ""); item.tag = index; lm.addItem(item) }
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(toggleWrap(_:)) { menuItem.state = wrapsLines ? .on : .off }
         if menuItem.action == #selector(toggleSQLHighlight(_:)) { menuItem.state = sqlHighlightEnabled ? .on : .off }
+        if menuItem.action == #selector(setLanguage(_:)), documents.indices.contains(current), SyntaxLanguage.allCases.indices.contains(menuItem.tag) { menuItem.state = documents[current].language == SyntaxLanguage.allCases[menuItem.tag] ? .on : .off }
         return true
+    }
+    @objc func setLanguage(_ sender: NSMenuItem) {
+        guard documents.indices.contains(current), SyntaxLanguage.allCases.indices.contains(sender.tag) else { return }
+        documents[current].language = SyntaxLanguage.allCases[sender.tag]
+        scheduleSyntax(editor: editors[current], document: documents[current]); updateStatus()
+    }
+    func scheduleSyntax(editor: NSTextView, document: Document) {
+        document.syntaxGeneration += 1
+        let generation = document.syntaxGeneration, text = editor.string, language = document.language
+        let length = (text as NSString).length
+        guard let layout = editor.layoutManager else { return }
+        layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: length))
+        guard language != .plain, length <= 500_000 else { return }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.15) { [weak editor, weak document] in
+            let tokens = SyntaxHighlighter.tokens(in: text, language: language)
+            DispatchQueue.main.async { [weak editor, weak document] in
+                guard let editor, let document, document.syntaxGeneration == generation, let layout = editor.layoutManager else { return }
+                for token in tokens {
+                    let color: NSColor
+                    switch token.kind { case .keyword: color = .systemBlue; case .string: color = .systemRed; case .number: color = .systemPurple; case .comment: color = .systemGreen }
+                    layout.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: token.range)
+                }
+            }
+        }
     }
     func clearSQLHighlight(_ editor: NSTextView) {
         highlightGeneration += 1
@@ -187,7 +216,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             do {
                 let data = try Data(contentsOf: url)
                 guard let pair = TextFileCodec.decode(data) else { throw NSError(domain: "NoteMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法识别文件编码"]) }
-                newDocument(nil); let doc = documents[current]; doc.url = url; doc.format = pair.1; doc.text = pair.0; doc.diskSnapshot = data; editors[current].string = pair.0; refresh()
+                newDocument(nil); let doc = documents[current]; doc.url = url; doc.format = pair.1; doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url); editors[current].string = pair.0; scheduleSyntax(editor: editors[current], document: doc); refresh()
             } catch { NSAlert(error: error).runModal() }
         }
     }
@@ -220,11 +249,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func closeTab(_ sender: Any?) { let i = current; guard confirm(i) else { return }; tabs.removeTabViewItem(tabs.tabViewItem(at: i)); documents.remove(at: i); editors.remove(at: i); if documents.isEmpty { newDocument(nil) }; refresh() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { for i in documents.indices where !confirm(i) { return .terminateCancel }; return .terminateNow }
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
-    func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh() }
+    func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); scheduleSyntax(editor: editor, document: documents[i]); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh() }
     func textViewDidChangeSelection(_ notification: Notification) { if let editor = notification.object as? NSTextView { highlightSQL(editor, allowValue: false) }; updateStatus() }
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) { for editor in editors { clearSQLHighlight(editor) }; updateStatus() }
     func refresh() { for i in documents.indices { tabs.tabViewItem(at: i).label = documents[i].title }; updateStatus() }
-    func updateStatus() { guard !documents.isEmpty, current < editors.count else { return }; let text = editors[current].string as NSString; let pos = min(editors[current].selectedRange().location, text.length); let prefix = text.substring(to: pos); let parts = prefix.components(separatedBy: "\n"); let line = parts.count; let col = (parts.last ?? "").count + 1; let lines = editors[current].string.components(separatedBy: "\n").count; let eol = editors[current].string.contains("\r\n") ? "Windows (CR LF)" : "Unix (LF)"; status.stringValue = "  普通文本       |       长度：\(text.length)    行数：\(lines)       |       行：\(line)    列：\(col)    选中：\(editors[current].selectedRange().length)       |       \(eol)       |       \(TextFileCodec.label(documents[current].format))       |       INS" }
+    func updateStatus() { guard !documents.isEmpty, current < editors.count else { return }; let text = editors[current].string as NSString; let pos = min(editors[current].selectedRange().location, text.length); let prefix = text.substring(to: pos); let parts = prefix.components(separatedBy: "\n"); let line = parts.count; let col = (parts.last ?? "").count + 1; let lines = editors[current].string.components(separatedBy: "\n").count; let eol = editors[current].string.contains("\r\n") ? "Windows (CR LF)" : "Unix (LF)"; status.stringValue = "  \(documents[current].language.rawValue)       |       长度：\(text.length)    行数：\(lines)       |       行：\(line)    列：\(col)    选中：\(editors[current].selectedRange().length)       |       \(eol)       |       \(TextFileCodec.label(documents[current].format))       |       INS" }
 }
 
 extension NSMenuItem {
