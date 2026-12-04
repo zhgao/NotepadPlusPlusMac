@@ -41,4 +41,37 @@ enum LineOperations {
         guard range.length > 0 else { return nil }
         return Edit(range: range, replacement: "", selection: NSRange(location: range.location, length: 0))
     }
+    static func indent(_ string: String, selection: NSRange, remove: Bool, spacesPerTab: Int = 4) -> Edit? {
+        let text = string as NSString
+        guard let range = lineRange(text, selection: selection), spacesPerTab > 0 else { return nil }
+        var changes: [(position: Int, removed: Int, inserted: String)] = []
+        var position = range.location
+        repeat {
+            if remove {
+                var count = 0
+                if position < text.length && text.character(at: position) == 9 { count = 1 }
+                else { while count < spacesPerTab && position + count < text.length && text.character(at: position + count) == 32 { count += 1 } }
+                if count > 0 { changes.append((position, count, "")) }
+            } else { changes.append((position, 0, "\t")) }
+            guard position < NSMaxRange(range) else { break }
+            let next = NSMaxRange(text.lineRange(for: NSRange(location: position, length: 0)))
+            guard next > position else { break }; position = next
+        } while position < NSMaxRange(range)
+        guard !changes.isEmpty else { return nil }
+        let mutable = NSMutableString(string: text.substring(with: range))
+        for change in changes.reversed() { mutable.replaceCharacters(in: NSRange(location: change.position - range.location, length: change.removed), with: change.inserted) }
+        func mapped(_ point: Int, includeAtPoint: Bool) -> Int {
+            var delta = 0
+            for change in changes {
+                if point < change.position { break }
+                if change.removed == 0 { if point > change.position || includeAtPoint { delta += (change.inserted as NSString).length } }
+                else if point < change.position + change.removed { return change.position + delta }
+                else { delta -= change.removed }
+            }
+            return point + delta
+        }
+        let start = mapped(selection.location, includeAtPoint: selection.length == 0)
+        let end = selection.length == 0 ? start : mapped(NSMaxRange(selection), includeAtPoint: false)
+        return Edit(range: range, replacement: mutable as String, selection: NSRange(location: start, length: max(0, end - start)))
+    }
 }

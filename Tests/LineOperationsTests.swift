@@ -23,6 +23,26 @@ import Foundation
         precondition(f.0 == "a")
         precondition(LineOperations.duplicate("", selection: NSRange(location: 0, length: 0)) == nil)
         precondition(LineOperations.delete("a", selection: NSRange(location: 3, length: 0)) == nil)
+        let multi = "一\r\n  二\r\n\t三", startThird = (multi as NSString).range(of: "\t三").location
+        let selected = NSRange(location: 0, length: startThird)
+        let indented = apply(multi, LineOperations.indent(multi, selection: selected, remove: false))
+        precondition(indented.0 == "\t一\r\n\t  二\r\n\t三" && indented.1 == NSRange(location: 0, length: startThird + 2))
+        let undone = apply(indented.0, LineOperations.indent(indented.0, selection: indented.1, remove: true))
+        precondition(undone.0 == multi && undone.1 == selected)
+        let spaces = "    中文\n\tfoo\n  bar"
+        let unindented = apply(spaces, LineOperations.indent(spaces, selection: NSRange(location: 0, length: (spaces as NSString).length), remove: true))
+        precondition(unindented.0 == "中文\nfoo\nbar")
+        let empty = apply("", LineOperations.indent("", selection: NSRange(location: 0, length: 0), remove: false))
+        precondition(empty.0 == "\t" && empty.1.location == 1)
+        precondition(LineOperations.indent("abc", selection: NSRange(location: 0, length: 0), remove: true) == nil)
+        for sample in ["a\nb\n", "a\r\nb\r\nc", "\t中\r b"] {
+            let length = (sample as NSString).length
+            for start in 0...length { for end in start...length {
+                let first = apply(sample, LineOperations.indent(sample, selection: NSRange(location: start, length: end - start), remove: false))
+                let restored = apply(first.0, LineOperations.indent(first.0, selection: first.1, remove: true))
+                precondition(restored.0 == sample, "Indent round trip failed at \(start)..\(end) in \(sample.debugDescription)")
+            } }
+        }
         print("Line operations tests passed")
     }
 }
