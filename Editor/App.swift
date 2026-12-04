@@ -19,6 +19,26 @@ final class LineRuler: NSRulerView {
         clientView = editor
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func line(at rulerY: CGFloat) -> Int? {
+        guard let editor, let layout = editor.layoutManager, let container = editor.textContainer else { return nil }
+        layout.ensureLayout(for: container)
+        let y = rulerY - editor.textContainerOrigin.y + (scrollView?.contentView.bounds.origin.y ?? 0)
+        guard y >= 0 else { return nil }
+        let text = editor.string as NSString
+        let extra = layout.extraLineFragmentRect
+        let endsWithNewline = text.length > 0 && (text.character(at: text.length - 1) == 10 || text.character(at: text.length - 1) == 13)
+        if (text.length == 0 || endsWithNewline) && extra.height > 0 && y >= extra.minY && y < extra.maxY { return TextMetrics(editor.string).starts.count - 1 }
+        guard layout.numberOfGlyphs > 0 else { return nil }
+        let glyph = layout.glyphIndex(for: NSPoint(x: 0, y: y), in: container)
+        let fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        guard y >= fragment.minY && y < fragment.maxY else { return nil }
+        return TextMetrics(editor.string).lineNumber(at: layout.characterIndexForGlyph(at: glyph)) - 1
+    }
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard point.x >= 0 && point.x < 16, let line = line(at: point.y), let document else { return }
+        document.bookmarks.toggle(line); needsDisplay = true
+    }
     override func drawHashMarksAndLabels(in rect: NSRect) {
         NSColor(calibratedWhite: 0.95, alpha: 1).setFill(); rect.fill()
         guard let editor, let layout = editor.layoutManager, let container = editor.textContainer else { return }
@@ -33,7 +53,7 @@ final class LineRuler: NSRulerView {
             if y + 20 >= rect.minY { if document?.bookmarks.lines.contains(line - 1) == true { NSColor.systemBlue.setFill(); NSBezierPath(ovalIn: NSRect(x: 3, y: y + 3, width: 7, height: 7)).fill() }; let label = "\(line)" as NSString; let size = label.size(withAttributes: attrs); label.draw(at: NSPoint(x: ruleThickness - size.width - 7, y: y), withAttributes: attrs) }
             let range = text.lineRange(for: NSRange(location: index, length: 0)); index = NSMaxRange(range); line += 1
         }
-        if text.length == 0 || text.substring(from: max(0, text.length - 1)) == "\n" {
+        if text.length == 0 || text.character(at: text.length - 1) == 10 || text.character(at: text.length - 1) == 13 {
             let y = layout.extraLineFragmentRect.minY + offset
             if document?.bookmarks.lines.contains(line - 1) == true { NSColor.systemBlue.setFill(); NSBezierPath(ovalIn: NSRect(x: 3, y: y + 3, width: 7, height: 7)).fill() }
             ("\(line)" as NSString).draw(at: NSPoint(x: ruleThickness - 15, y: y), withAttributes: attrs)
