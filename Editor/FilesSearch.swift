@@ -12,6 +12,7 @@ struct FileSearchReport {
     var hits: [FileSearchHit] = []
     var scanned = 0
     var skipped = 0
+    var filtered = 0
     var truncated = false
     var cancelled = false
 }
@@ -26,8 +27,9 @@ enum FilesSearch {
         let length = (text as NSString).length
         return hit.range.location != NSNotFound && hit.range.location <= length && hit.range.length <= length - hit.range.location && digest(text) == hit.digest
     }
-    static func search(directory: URL, query: String, options: SearchOptions, recursive: Bool, cancellation: SearchCancellation, maxFileBytes: Int = 5_000_000, maxHits: Int = 10_000) throws -> FileSearchReport {
+    static func search(directory: URL, query: String, options: SearchOptions, recursive: Bool, cancellation: SearchCancellation, fileFilter: String = "*", maxFileBytes: Int = 5_000_000, maxHits: Int = 10_000) throws -> FileSearchReport {
         let regex = try SearchEngine.expression(query, options: options)
+        let filter = try FileNameFilter(fileFilter)
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey, .fileSizeKey]
         var report = FileSearchReport()
         guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _, _ in report.skipped += 1; return true }) else { throw CocoaError(.fileReadUnknown) }
@@ -37,16 +39,20 @@ enum FilesSearch {
                 let info = try url.resourceValues(forKeys: Set(keys))
                 if info.isSymbolicLink == true { if info.isDirectory == true { enumerator.skipDescendants() }; report.skipped += 1; continue }
                 if info.isDirectory == true { if !recursive { enumerator.skipDescendants() }; continue }
+                if info.isRegularFile == true && !filter.matches(url.lastPathComponent) { report.filtered += 1; continue }
                 guard info.isRegularFile == true, let size = info.fileSize, size <= maxFileBytes else { report.skipped += 1; continue }
                 let data = try Data(contentsOf: url)
                 guard data.count <= maxFileBytes, let (text, _) = TextFileCodec.decode(data), !text.utf16.contains(0) else { report.skipped += 1; continue }
                 report.scanned += 1
-                let ns = text as NSString, metrics = TextMetrics(text), fingerprint = digest(text)
+                let ns = text as NSString
+                var metrics: TextMetrics?, fingerprint: Data?
                 let range = NSRange(location: 0, length: ns.length)
                 regex.enumerateMatches(in: text, range: range) { match, _, stop in
                     if cancellation.isCancelled { report.cancelled = true; stop.pointee = true; return }
                     guard let match else { return }
                     guard report.hits.count < maxHits else { report.truncated = true; stop.pointee = true; return }
+                    if metrics == nil { metrics = TextMetrics(text); fingerprint = digest(text) }
+                    guard let metrics, let fingerprint else { stop.pointee = true; return }
                     let line = metrics.lineNumber(at: match.range.location)
                     let lineRange = ns.lineRange(for: NSRange(location: min(match.range.location, ns.length), length: 0))
                     let preview = ns.substring(with: lineRange).trimmingCharacters(in: .newlines)

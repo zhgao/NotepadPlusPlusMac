@@ -1,9 +1,10 @@
 import AppKit
 
 final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
-    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 480), styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 520), styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
     private let path = NSTextField(labelWithString: "尚未选择文件夹")
     private let query = NSTextField()
+    private let filter = NSTextField(string: "*")
     private let regex = NSButton(checkboxWithTitle: "正则表达式", target: nil, action: nil)
     private let caseSensitive = NSButton(checkboxWithTitle: "区分大小写", target: nil, action: nil)
     private let wholeWord = NSButton(checkboxWithTitle: "全词匹配", target: nil, action: nil)
@@ -25,7 +26,10 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
         let folderRow = NSStackView(views: [choose, path]); folderRow.orientation = .horizontal
         stack.addArrangedSubview(folderRow)
         let queryRow = NSStackView(views: [NSTextField(labelWithString: "查找："), query]); queryRow.orientation = .horizontal
-        stack.addArrangedSubview(queryRow); recursive.state = .on
+        stack.addArrangedSubview(queryRow)
+        filter.placeholderString = "例如：*.sql;*.txt"
+        let filterRow = NSStackView(views: [NSTextField(labelWithString: "文件过滤："), filter]); filterRow.orientation = .horizontal
+        stack.addArrangedSubview(filterRow); recursive.state = .on
         stack.addArrangedSubview(NSStackView(views: [regex, caseSensitive, wholeWord, recursive]))
         stack.addArrangedSubview(NSStackView(views: [NSButton(title: "查找全部", target: self, action: #selector(search(_:))), NSButton(title: "取消搜索", target: self, action: #selector(cancel(_:)))]))
         for (name, width) in [("文件", 230.0), ("行", 55.0), ("内容", 430.0)] { let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(name)); col.title = name; col.width = width; table.addTableColumn(col) }
@@ -34,6 +38,7 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
         stack.addArrangedSubview(scroll); stack.addArrangedSubview(message)
         panel.contentView = stack
         query.widthAnchor.constraint(greaterThanOrEqualToConstant: 420).isActive = true
+        filter.widthAnchor.constraint(greaterThanOrEqualToConstant: 360).isActive = true
         scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
     }
@@ -47,18 +52,18 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
     @objc private func search(_ sender: Any?) {
         guard let directory else { message.stringValue = "请先选择文件夹"; return }
         let options = SearchOptions(regex: regex.state == .on, caseSensitive: caseSensitive.state == .on, wholeWord: wholeWord.state == .on)
-        let term = query.stringValue, includeSubfolders = recursive.state == .on
+        let term = query.stringValue, includeSubfolders = recursive.state == .on, patterns = filter.stringValue
         do { _ = try SearchEngine.expression(term, options: options) } catch { message.stringValue = "查找失败：\(error.localizedDescription)"; return }
         cancellation?.cancel(); let token = SearchCancellation(); cancellation = token; generation += 1; let run = generation
         hits = []; table.reloadData(); message.stringValue = "正在搜索…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try FilesSearch.search(directory: directory, query: term, options: options, recursive: includeSubfolders, cancellation: token) }
+            let result = Result { try FilesSearch.search(directory: directory, query: term, options: options, recursive: includeSubfolders, cancellation: token, fileFilter: patterns) }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == run else { return }
                 switch result {
                 case .success(let report):
                     self.hits = report.hits; self.table.reloadData()
-                    self.message.stringValue = "\(report.cancelled ? "已取消；" : "")找到 \(report.hits.count) 处，扫描 \(report.scanned) 个文件，跳过 \(report.skipped) 个\(report.truncated ? "；已达结果上限" : "")"
+                    self.message.stringValue = "\(report.cancelled ? "已取消；" : "")找到 \(report.hits.count) 处，扫描 \(report.scanned) 个文件，过滤 \(report.filtered) 个，跳过 \(report.skipped) 个\(report.truncated ? "；已达结果上限" : "")"
                 case .failure(let error): self.message.stringValue = "搜索失败：\(error.localizedDescription)"
                 }
             }
