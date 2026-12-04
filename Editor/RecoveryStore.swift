@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 // Each process owns its own recovery file, so concurrent windows cannot overwrite
 // one another's unsaved documents. These copies are never treated as originals.
@@ -26,4 +27,34 @@ enum RecoveryStore {
         guard snapshot.version == 1 else { throw CocoaError(.fileReadCorruptFile) }
         return snapshot
     }
+    // An unlocked marker proves that the process owning this session has ended.
+    // Legacy backups have no marker and are deliberately left for manual recovery.
+    static func abandoned(in directory: URL) throws -> [URL] {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        return files.filter { url in
+            guard url.pathExtension == "json" else { return false }
+            let marker = url.deletingPathExtension().appendingPathExtension("lock")
+            let fd = open(marker.path, O_RDWR | O_NOFOLLOW)
+            guard fd >= 0 else { return false }
+            defer { close(fd) }
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { return false }
+            defer { flock(fd, LOCK_UN) }
+            guard let snapshot = try? load(from: url) else { return false }
+            return !snapshot.documents.isEmpty
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+}
+
+final class RecoverySessionLock {
+    private let fd: Int32
+    init(snapshotURL: URL) throws {
+        try FileManager.default.createDirectory(at: snapshotURL.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let marker = snapshotURL.deletingPathExtension().appendingPathExtension("lock")
+        let handle = open(marker.path, O_CREAT | O_RDWR | O_EXCL | O_NOFOLLOW, 0o600)
+        guard handle >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard flock(handle, LOCK_EX | LOCK_NB) == 0 else { let error = errno; close(handle); throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO) }
+        fd = handle
+    }
+    deinit { flock(fd, LOCK_UN); close(fd) }
 }

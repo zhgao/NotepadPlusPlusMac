@@ -61,6 +61,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     private let recoveryID = UUID().uuidString
     private var recoveryTimer: Timer?
     private var recoveryErrorReported = false
+    private var recoverySessionLock: RecoverySessionLock?
     private var recoveryURL: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("NotepadPlusPlusMac/Recovery", isDirectory: true)
@@ -96,6 +97,23 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         newDocument(nil)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        startRecoveryDiscovery()
+    }
+    func startRecoveryDiscovery() {
+        guard let url = recoveryURL else { return }
+        do { recoverySessionLock = try RecoverySessionLock(snapshotURL: url) }
+        catch { let alert = NSAlert(error: error); alert.informativeText = "无法安全初始化恢复备份，请及时手动保存。\n\(error.localizedDescription)"; alert.runModal(); return }
+        let directory = url.deletingLastPathComponent()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let candidates = try? RecoveryStore.abandoned(in: directory), !candidates.isEmpty else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let alert = NSAlert(); alert.messageText = "发现未保存的恢复备份"
+                alert.informativeText = "发现 \(candidates.count) 份先前会话的备份。可选择打开备份，内容将恢复为未命名文件，不会覆盖原文件。旧版本备份仍可通过文件菜单手动打开。"
+                alert.addButton(withTitle: "查看备份…"); alert.addButton(withTitle: "稍后")
+                if alert.runModal() == .alertFirstButtonReturn { self.restoreBackup(nil) }
+            }
+        }
     }
     @objc func showFind(_ sender: Any?) { editors[current].performFindPanelAction(NSMenuItem.withFindTag()) }
     func makeMenu() {
