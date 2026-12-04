@@ -4,6 +4,10 @@
 
 在项目目录运行 `swift run`。支持多标签、新建、打开、保存、另存为、撤销、系统查找替换及未保存提示。打开时尝试 UTF-8、UTF-16 和 GB18030；保存保留检测到的编码。编码自动识别并不总是可靠，请先备份重要文件。
 
-当前原型尚未实现行号、语法高亮、会话恢复和手动编码选择。
+UTF-8 BOM 和 UTF-16 的字节序会在保存时保留；文件在外部被修改或删除后，覆盖原路径前会提示。当前仍无法手动选择编码，自动识别有局限。
+
+支持行号、自动换行、跳转到行（⌘L）和全部保存。当前原型尚未实现语法高亮、会话恢复和手动编码选择。
+
+SQL 列值关联高亮参考 [SQL Column Highlighter](https://github.com/zhgao/npp-sql-column-highlighter)：在 INSERT 语句中单击列名高亮每行对应值，双击值反查列名；可在 SQL 菜单关闭。它不是通用 SQL 语法着色。
 
 构建应用包：`bash scripts/package.sh`，生成 `dist/Notepad++Mac.app`。项目独立实现，参考 [Notepad++ 官方项目](https://github.com/notepad-plus-plus/notepad-plus-plus) 的基础编辑功能，并未包含其源码。

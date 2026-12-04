@@ -1,5 +1,10 @@
 import AppKit
 
+final class SQLTextView: NSTextView {
+    var onDoubleClick: (() -> Void)?
+    override func mouseDown(with event: NSEvent) { super.mouseDown(with: event); if event.clickCount == 2 { onDoubleClick?() } }
+}
+
 final class LineRuler: NSRulerView {
     weak var editor: NSTextView?
     init(scrollView: NSScrollView, editor: NSTextView) {
@@ -35,17 +40,21 @@ final class LineRuler: NSRulerView {
 final class Document {
     var url: URL?
     var text = ""
-    var encoding: String.Encoding = .utf8
+    var format: TextFileCodec.Format = .utf8
+    var diskSnapshot: Data?
     var dirty = false
     var title: String { (url?.lastPathComponent ?? "未命名") + (dirty ? " •" : "") }
 }
 
-final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewDelegate, NSWindowDelegate {
+final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewDelegate, NSWindowDelegate, NSMenuItemValidation {
     var window: NSWindow!
     let tabs = NSTabView()
     var documents: [Document] = []
     var editors: [NSTextView] = []
     let status = NSTextField(labelWithString: "")
+    var wrapsLines = false
+    var sqlHighlightEnabled = true
+    private var highlightGeneration = 0
     var current: Int { guard let item = tabs.selectedTabViewItem else { return 0 }; return max(0, tabs.indexOfTabViewItem(item)) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -83,7 +92,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let app = NSMenuItem(); bar.addItem(app); let appMenu = NSMenu(); app.submenu = appMenu
         appMenu.addItem(withTitle: "退出 Notepad++Mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = NSMenuItem(); bar.addItem(file); let menu = NSMenu(title: "文件"); file.submenu = menu
-        for (title, action, key) in [("新建", #selector(newDocument(_:)), "n"), ("打开…", #selector(openDocument(_:)), "o"), ("保存", #selector(saveDocument(_:)), "s"), ("另存为…", #selector(saveAs(_:)), "S"), ("关闭标签", #selector(closeTab(_:)), "w")] { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        for (title, action, key) in [("新建", #selector(newDocument(_:)), "n"), ("打开…", #selector(openDocument(_:)), "o"), ("保存", #selector(saveDocument(_:)), "s"), ("全部保存", #selector(saveAll(_:)), ""), ("另存为…", #selector(saveAs(_:)), "S"), ("关闭标签", #selector(closeTab(_:)), "w")] { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
         let edit = NSMenuItem(); bar.addItem(edit); let em = NSMenu(title: "编辑"); edit.submenu = em
         em.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
         em.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
@@ -91,14 +100,84 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         for (title, action, key) in [("剪切", #selector(NSText.cut(_:)), "x"), ("复制", #selector(NSText.copy(_:)), "c"), ("粘贴", #selector(NSText.paste(_:)), "v"), ("全选", #selector(NSText.selectAll(_:)), "a")] { em.addItem(withTitle: title, action: action, keyEquivalent: key) }
         let find = NSMenuItem(title: "查找与替换", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f"); find.tag = Int(NSFindPanelAction.showFindPanel.rawValue); em.addItem(find)
         let replace = NSMenuItem(title: "替换", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "h"); replace.tag = Int(NSFindPanelAction.showFindPanel.rawValue); em.addItem(replace)
+        em.addItem(withTitle: "跳转到行…", action: #selector(goToLine(_:)), keyEquivalent: "l")
+        let view = NSMenuItem(); bar.addItem(view); let vm = NSMenu(title: "视图"); view.submenu = vm
+        vm.addItem(withTitle: "自动换行", action: #selector(toggleWrap(_:)), keyEquivalent: "")
+        let sql = NSMenuItem(); bar.addItem(sql); let sm = NSMenu(title: "SQL"); sql.submenu = sm
+        sm.addItem(withTitle: "列值关联高亮", action: #selector(toggleSQLHighlight(_:)), keyEquivalent: "")
+        sm.addItem(withTitle: "高亮光标所在列或值", action: #selector(highlightAtCaret(_:)), keyEquivalent: "")
+    }
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleWrap(_:)) { menuItem.state = wrapsLines ? .on : .off }
+        if menuItem.action == #selector(toggleSQLHighlight(_:)) { menuItem.state = sqlHighlightEnabled ? .on : .off }
+        return true
+    }
+    func clearSQLHighlight(_ editor: NSTextView) {
+        highlightGeneration += 1
+        guard let layout = editor.layoutManager else { return }
+        layout.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: (editor.string as NSString).length))
+    }
+    func highlightSQL(_ editor: NSTextView, allowValue: Bool) {
+        clearSQLHighlight(editor)
+        guard sqlHighlightEnabled, editor.layoutManager != nil else { return }
+        let selection = editor.selectedRange()
+        let snapshot = editor.string
+        // Parsing is deliberately bounded: huge documents remain editable without pauses.
+        guard (snapshot as NSString).length <= 2_000_000 else { return }
+        let generation = highlightGeneration
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.08) { [weak self, weak editor] in
+            guard let self else { return }
+            let match = SQLColumnHighlighter.match(snapshot, position: selection.location, allowValue: allowValue)
+            DispatchQueue.main.async { [weak self, weak editor] in
+                guard let self, let editor, self.sqlHighlightEnabled, self.highlightGeneration == generation,
+                      self.editors.indices.contains(self.current), self.editors[self.current] === editor,
+                      editor.selectedRange() == selection, let match, let layout = editor.layoutManager else { return }
+                layout.addTemporaryAttribute(.backgroundColor, value: NSColor.systemBlue.withAlphaComponent(0.35), forCharacterRange: match.column)
+                for range in match.values where range.length > 0 { layout.addTemporaryAttribute(.backgroundColor, value: NSColor.systemOrange.withAlphaComponent(0.4), forCharacterRange: range) }
+            }
+        }
+    }
+    @objc func toggleSQLHighlight(_ sender: Any?) { sqlHighlightEnabled.toggle(); for editor in editors { clearSQLHighlight(editor) }; if sqlHighlightEnabled && !editors.isEmpty { highlightSQL(editors[current], allowValue: false) } }
+    @objc func highlightAtCaret(_ sender: Any?) { guard !editors.isEmpty else { return }; highlightSQL(editors[current], allowValue: true) }
+    func applyWrap(to editor: NSTextView) {
+        guard let scroll = editor.enclosingScrollView, let container = editor.textContainer else { return }
+        editor.isHorizontallyResizable = !wrapsLines
+        scroll.hasHorizontalScroller = !wrapsLines
+        container.widthTracksTextView = wrapsLines
+        container.containerSize = NSSize(width: wrapsLines ? scroll.contentSize.width : CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        if wrapsLines { editor.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(editor.frame.height, scroll.contentSize.height))) }
+        else { editor.setFrameSize(NSSize(width: max(editor.frame.width, scroll.contentSize.width), height: editor.frame.height)) }
+        scroll.verticalRulerView?.needsDisplay = true
+    }
+    @objc func toggleWrap(_ sender: Any?) { wrapsLines.toggle(); for editor in editors { applyWrap(to: editor) } }
+    @objc func goToLine(_ sender: Any?) {
+        guard !editors.isEmpty else { return }
+        let editor = editors[current], text = editor.string as NSString
+        let count = editor.string.components(separatedBy: "\n").count
+        let alert = NSAlert(); alert.messageText = "跳转到行"; alert.informativeText = "输入行号（1–\(count)）"
+        let field = NSTextField(string: "1"); field.frame = NSRect(x: 0, y: 0, width: 200, height: 24); alert.accessoryView = field
+        alert.addButton(withTitle: "跳转"); alert.addButton(withTitle: "取消"); alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard let requested = Int(field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)), requested >= 1, requested <= count else { NSSound.beep(); return }
+        var offset = 0
+        if requested > 1 { for _ in 1..<requested { offset = NSMaxRange(text.lineRange(for: NSRange(location: offset, length: 0))) } }
+        editor.setSelectedRange(NSRange(location: min(offset, text.length), length: 0)); editor.scrollRangeToVisible(editor.selectedRange()); window.makeFirstResponder(editor)
+    }
+    @objc func saveAll(_ sender: Any?) {
+        for i in documents.indices where documents[i].dirty {
+            tabs.selectTabViewItem(at: i)
+            if !save(i, forcePanel: false) { return }
+        }
     }
     @objc func newDocument(_ sender: Any?) {
         let doc = Document(); documents.append(doc)
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.autoresizingMask = [.width, .height]
-        let editor = NSTextView(frame: scroll.bounds); editor.isRichText = false; editor.isAutomaticQuoteSubstitutionEnabled = false; editor.isAutomaticDashSubstitutionEnabled = false; editor.isAutomaticTextReplacementEnabled = false
+        let editor = SQLTextView(frame: scroll.bounds); editor.isRichText = false; editor.isAutomaticQuoteSubstitutionEnabled = false; editor.isAutomaticDashSubstitutionEnabled = false; editor.isAutomaticTextReplacementEnabled = false
+        editor.onDoubleClick = { [weak self, weak editor] in guard let self, let editor else { return }; self.highlightSQL(editor, allowValue: true) }
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular); editor.isVerticallyResizable = true; editor.isHorizontallyResizable = true; editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); editor.textContainer?.widthTracksTextView = false
         editor.allowsUndo = true; editor.usesFindBar = true; editor.delegate = self; scroll.documentView = editor; editors.append(editor)
         scroll.verticalRulerView = LineRuler(scrollView: scroll, editor: editor); scroll.hasVerticalRuler = true; scroll.rulersVisible = true
+        if wrapsLines { applyWrap(to: editor) }
         let item = NSTabViewItem(identifier: doc); item.label = doc.title; item.view = scroll; tabs.addTabViewItem(item); tabs.selectTabViewItem(item); window.makeFirstResponder(editor); updateStatus()
     }
     @objc func openDocument(_ sender: Any?) {
@@ -107,11 +186,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         for url in panel.urls {
             do {
                 let data = try Data(contentsOf: url)
-                let gb = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
-                let hasUTF16BOM = data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff])
-                let candidates: [String.Encoding] = hasUTF16BOM ? [.utf16, .utf8, gb] : [.utf8, gb]
-                guard let pair = candidates.compactMap({ enc in String(data: data, encoding: enc).map { ($0, enc) } }).first else { throw NSError(domain: "NoteMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法识别文件编码"]) }
-                newDocument(nil); let doc = documents[current]; doc.url = url; doc.encoding = pair.1; doc.text = pair.0; editors[current].string = pair.0; refresh()
+                guard let pair = TextFileCodec.decode(data) else { throw NSError(domain: "NoteMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法识别文件编码"]) }
+                newDocument(nil); let doc = documents[current]; doc.url = url; doc.format = pair.1; doc.text = pair.0; doc.diskSnapshot = data; editors[current].string = pair.0; refresh()
             } catch { NSAlert(error: error).runModal() }
         }
     }
@@ -121,7 +197,20 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let doc = documents[i]; var target = doc.url
         if target == nil || forcePanel { let panel = NSSavePanel(); panel.nameFieldStringValue = doc.url?.lastPathComponent ?? "未命名.txt"; guard panel.runModal() == .OK else { return false }; target = panel.url }
         guard let url = target else { return false }
-        do { guard let data = editors[i].string.data(using: doc.encoding, allowLossyConversion: false) else { throw NSError(domain: "NoteMac", code: 2, userInfo: [NSLocalizedDescriptionKey: "当前编码无法保存部分字符，请使用其他编辑器转换为 UTF-8。"] ) }; try data.write(to: url, options: .atomic); doc.url = url; doc.dirty = false; refresh(); return true } catch { NSAlert(error: error).runModal(); return false }
+        do {
+            guard let data = TextFileCodec.encode(editors[i].string, format: doc.format) else { throw NSError(domain: "NoteMac", code: 2, userInfo: [NSLocalizedDescriptionKey: "当前编码无法保存部分字符，请使用其他编辑器转换为 UTF-8。"]) }
+            if let originalURL = doc.url, let snapshot = doc.diskSnapshot, originalURL.standardizedFileURL == url.standardizedFileURL {
+                let change = try FileChangeCheck.check(url: url, original: snapshot)
+                if change != .unchanged {
+                    let alert = NSAlert(); alert.alertStyle = .warning
+                    alert.messageText = change == .missing ? "文件已被移动或删除" : "文件已被其他程序修改"
+                    alert.informativeText = "继续保存会写入当前编辑器内容。你可以取消并另存为新文件。"
+                    alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "仍然保存")
+                    guard alert.runModal() == .alertSecondButtonReturn else { return false }
+                }
+            }
+            try data.write(to: url, options: .atomic); doc.url = url; doc.diskSnapshot = data; doc.dirty = false; refresh(); return true
+        } catch { NSAlert(error: error).runModal(); return false }
     }
     func confirm(_ i: Int) -> Bool {
         guard documents[i].dirty else { return true }
@@ -131,11 +220,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func closeTab(_ sender: Any?) { let i = current; guard confirm(i) else { return }; tabs.removeTabViewItem(tabs.tabViewItem(at: i)); documents.remove(at: i); editors.remove(at: i); if documents.isEmpty { newDocument(nil) }; refresh() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { for i in documents.indices where !confirm(i) { return .terminateCancel }; return .terminateNow }
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
-    func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh() }
-    func textViewDidChangeSelection(_ notification: Notification) { updateStatus() }
-    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) { updateStatus() }
+    func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh() }
+    func textViewDidChangeSelection(_ notification: Notification) { if let editor = notification.object as? NSTextView { highlightSQL(editor, allowValue: false) }; updateStatus() }
+    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) { for editor in editors { clearSQLHighlight(editor) }; updateStatus() }
     func refresh() { for i in documents.indices { tabs.tabViewItem(at: i).label = documents[i].title }; updateStatus() }
-    func updateStatus() { guard !documents.isEmpty, current < editors.count else { return }; let text = editors[current].string as NSString; let pos = min(editors[current].selectedRange().location, text.length); let prefix = text.substring(to: pos); let line = prefix.filter { $0 == "\n" }.count + 1; let col = (prefix.components(separatedBy: "\n").last ?? "").count + 1; let lines = editors[current].string.filter { $0 == "\n" }.count + 1; let eol = editors[current].string.contains("\r\n") ? "Windows (CR LF)" : "Unix (LF)"; status.stringValue = "  普通文本       |       长度：\(text.length)    行数：\(lines)       |       行：\(line)    列：\(col)    选中：\(editors[current].selectedRange().length)       |       \(eol)       |       \(documents[current].encoding == .utf8 ? "UTF-8" : documents[current].encoding == .utf16 ? "UTF-16" : "GB18030")       |       INS" }
+    func updateStatus() { guard !documents.isEmpty, current < editors.count else { return }; let text = editors[current].string as NSString; let pos = min(editors[current].selectedRange().location, text.length); let prefix = text.substring(to: pos); let parts = prefix.components(separatedBy: "\n"); let line = parts.count; let col = (parts.last ?? "").count + 1; let lines = editors[current].string.components(separatedBy: "\n").count; let eol = editors[current].string.contains("\r\n") ? "Windows (CR LF)" : "Unix (LF)"; status.stringValue = "  普通文本       |       长度：\(text.length)    行数：\(lines)       |       行：\(line)    列：\(col)    选中：\(editors[current].selectedRange().length)       |       \(eol)       |       \(TextFileCodec.label(documents[current].format))       |       INS" }
 }
 
 extension NSMenuItem {
