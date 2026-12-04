@@ -1,0 +1,44 @@
+import Foundation
+
+enum LineOperations {
+    struct Edit { let range: NSRange; let replacement: String; let selection: NSRange }
+
+    private static func lineRange(_ text: NSString, selection: NSRange) -> NSRange? {
+        guard selection.location != NSNotFound, selection.location <= text.length, selection.length <= text.length - selection.location else { return nil }
+        let first = text.lineRange(for: NSRange(location: selection.location, length: 0))
+        if selection.length == 0 { return first }
+        let last = text.lineRange(for: NSRange(location: NSMaxRange(selection) - 1, length: 0))
+        return NSRange(location: first.location, length: NSMaxRange(last) - first.location)
+    }
+    private static func previousSeparator(_ text: NSString, before position: Int) -> String {
+        guard position > 0 else { return "\n" }
+        if text.character(at: position - 1) == 10 { return position > 1 && text.character(at: position - 2) == 13 ? "\r\n" : "\n" }
+        if text.character(at: position - 1) == 13 { return "\r" }
+        let prefix = text.substring(to: position) as NSString
+        let lastLF = prefix.range(of: "\n", options: .backwards).location
+        let lastCR = prefix.range(of: "\r", options: .backwards).location
+        if lastLF != NSNotFound && (lastCR == NSNotFound || lastLF > lastCR) { return lastLF > 0 && prefix.character(at: lastLF - 1) == 13 ? "\r\n" : "\n" }
+        return lastCR != NSNotFound ? "\r" : "\n"
+    }
+    static func duplicate(_ string: String, selection: NSRange) -> Edit? {
+        let text = string as NSString
+        guard let range = lineRange(text, selection: selection), text.length > 0 else { return nil }
+        let block = text.substring(with: range), end = NSMaxRange(range)
+        let hasTerminator = range.length > 0 && (text.character(at: end - 1) == 10 || text.character(at: end - 1) == 13)
+        let insertion = hasTerminator ? block : previousSeparator(text, before: range.location) + block
+        let offset = (insertion as NSString).length - range.length
+        return Edit(range: NSRange(location: end, length: 0), replacement: insertion, selection: NSRange(location: selection.location + range.length + offset, length: selection.length))
+    }
+    static func delete(_ string: String, selection: NSRange) -> Edit? {
+        let text = string as NSString
+        guard var range = lineRange(text, selection: selection), text.length > 0 else { return nil }
+        let terminated = range.length > 0 && (text.character(at: NSMaxRange(range) - 1) == 10 || text.character(at: NSMaxRange(range) - 1) == 13)
+        if NSMaxRange(range) == text.length && range.location > 0 && !terminated {
+            let last = text.character(at: range.location - 1)
+            if last == 10 { let size = range.location > 1 && text.character(at: range.location - 2) == 13 ? 2 : 1; range.location -= size; range.length += size }
+            else if last == 13 { range.location -= 1; range.length += 1 }
+        }
+        guard range.length > 0 else { return nil }
+        return Edit(range: range, replacement: "", selection: NSRange(location: range.location, length: 0))
+    }
+}
