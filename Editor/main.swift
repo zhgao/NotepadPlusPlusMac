@@ -56,6 +56,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     let status = NSTextField(labelWithString: "")
     var wrapsLines = false
     var sqlHighlightEnabled = true
+    private var searchPanel: SearchPanel?
     private var highlightGeneration = 0
     private let recoveryQueue = DispatchQueue(label: "notepadmac.recovery")
     private let recoveryID = UUID().uuidString
@@ -116,6 +117,10 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         }
     }
     @objc func showFind(_ sender: Any?) { editors[current].performFindPanelAction(NSMenuItem.withFindTag()) }
+    @objc func showAdvancedFind(_ sender: Any?) {
+        if searchPanel == nil { searchPanel = SearchPanel { [weak self] in guard let self, self.editors.indices.contains(self.current) else { return nil }; return self.editors[self.current] } }
+        searchPanel?.show()
+    }
     func makeMenu() {
         let bar = NSMenu(); NSApp.mainMenu = bar
         let app = NSMenuItem(); bar.addItem(app); let appMenu = NSMenu(); app.submenu = appMenu
@@ -128,8 +133,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
         em.addItem(.separator())
         for (title, action, key) in [("剪切", #selector(NSText.cut(_:)), "x"), ("复制", #selector(NSText.copy(_:)), "c"), ("粘贴", #selector(NSText.paste(_:)), "v"), ("全选", #selector(NSText.selectAll(_:)), "a")] { em.addItem(withTitle: title, action: action, keyEquivalent: key) }
-        let find = NSMenuItem(title: "查找与替换", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f"); find.tag = Int(NSFindPanelAction.showFindPanel.rawValue); em.addItem(find)
-        let replace = NSMenuItem(title: "替换", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "h"); replace.tag = Int(NSFindPanelAction.showFindPanel.rawValue); em.addItem(replace)
+        em.addItem(withTitle: "查找与替换", action: #selector(showFind(_:)), keyEquivalent: "f")
+        em.addItem(withTitle: "高级查找与正则替换…", action: #selector(showAdvancedFind(_:)), keyEquivalent: "h")
         em.addItem(withTitle: "跳转到行…", action: #selector(goToLine(_:)), keyEquivalent: "l")
         let view = NSMenuItem(); bar.addItem(view); let vm = NSMenu(title: "视图"); view.submenu = vm
         vm.addItem(withTitle: "自动换行", action: #selector(toggleWrap(_:)), keyEquivalent: "")

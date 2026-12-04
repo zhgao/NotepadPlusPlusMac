@@ -1,0 +1,75 @@
+import AppKit
+
+final class SearchPanel: NSObject, NSWindowDelegate {
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 235), styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
+    private let query = NSTextField()
+    private let replacement = NSTextField()
+    private let regex = NSButton(checkboxWithTitle: "正则表达式", target: nil, action: nil)
+    private let caseSensitive = NSButton(checkboxWithTitle: "区分大小写", target: nil, action: nil)
+    private let wholeWord = NSButton(checkboxWithTitle: "全词匹配", target: nil, action: nil)
+    private let message = NSTextField(labelWithString: "")
+    private var lastZero: NSRange?
+    private var lastQuery = ""
+    private weak var lastEditor: NSTextView?
+    var editor: () -> NSTextView?
+
+    init(editor: @escaping () -> NSTextView?) {
+        self.editor = editor
+        super.init()
+        panel.title = "查找与替换"; panel.isReleasedWhenClosed = false; panel.delegate = self
+        let stack = NSStackView(); stack.orientation = .vertical; stack.spacing = 10; stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16); stack.alignment = .leading
+        func row(_ title: String, _ field: NSTextField) -> NSStackView {
+            let label = NSTextField(labelWithString: title); label.widthAnchor.constraint(equalToConstant: 48).isActive = true
+            field.widthAnchor.constraint(equalToConstant: 400).isActive = true
+            return NSStackView(views: [label, field])
+        }
+        stack.addArrangedSubview(row("查找：", query)); stack.addArrangedSubview(row("替换：", replacement))
+        stack.addArrangedSubview(NSStackView(views: [regex, caseSensitive, wholeWord]))
+        let actions: [(String, Selector)] = [("上一个", #selector(previous(_:))), ("下一个", #selector(next(_:))), ("替换", #selector(replace(_:))), ("全部替换", #selector(replaceAll(_:)))]
+        let buttons = NSStackView(); buttons.spacing = 6
+        for (title, action) in actions { buttons.addArrangedSubview(NSButton(title: title, target: self, action: action)) }
+        stack.addArrangedSubview(buttons); message.textColor = .secondaryLabelColor; stack.addArrangedSubview(message)
+        panel.contentView = stack
+    }
+    func show() { panel.center(); panel.makeKeyAndOrderFront(nil); panel.makeFirstResponder(query) }
+    private var options: SearchOptions { SearchOptions(regex: regex.state == .on, caseSensitive: caseSensitive.state == .on, wholeWord: wholeWord.state == .on) }
+    private func report(_ error: Error) { message.stringValue = "查找失败：\(error.localizedDescription)" }
+    private func find(backwards: Bool) {
+        guard let editor = editor() else { return }
+        do {
+            let matches = try SearchEngine.matches(editor.string, query: query.stringValue, options: options)
+            let previousZero = lastEditor === editor && lastQuery == query.stringValue && editor.selectedRange() == lastZero ? lastZero : nil
+            guard let range = SearchEngine.next(matches, selection: editor.selectedRange(), backwards: backwards, lastZero: previousZero) else { message.stringValue = "没有找到匹配项"; lastZero = nil; return }
+            editor.setSelectedRange(range); editor.scrollRangeToVisible(range)
+            lastZero = range.length == 0 ? range : nil; lastQuery = query.stringValue; lastEditor = editor
+            message.stringValue = "找到 \(matches.count) 处匹配"
+        } catch { report(error) }
+    }
+    @objc private func next(_ sender: Any?) { find(backwards: false) }
+    @objc private func previous(_ sender: Any?) { find(backwards: true) }
+    @objc private func replace(_ sender: Any?) {
+        guard let editor = editor() else { return }
+        do {
+            let text = editor.string, range = editor.selectedRange(), expression = try SearchEngine.expression(query.stringValue, options: options)
+            let all = expression.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length))
+            guard let match = all.first(where: { $0.range == range }) else { find(backwards: false); return }
+            let template = options.regex ? replacement.stringValue : NSRegularExpression.escapedTemplate(for: replacement.stringValue)
+            let value = expression.replacementString(for: match, in: text, offset: 0, template: template)
+            guard editor.shouldChangeText(in: range, replacementString: value) else { return }
+            editor.textStorage?.replaceCharacters(in: range, with: value); editor.didChangeText()
+            editor.setSelectedRange(NSRange(location: range.location + (value as NSString).length, length: 0)); lastZero = nil
+            message.stringValue = "已替换 1 处"
+        } catch { report(error) }
+    }
+    @objc private func replaceAll(_ sender: Any?) {
+        guard let editor = editor() else { return }
+        do {
+            let text = editor.string, (result, count) = try SearchEngine.replaceAll(text, query: query.stringValue, replacement: replacement.stringValue, options: options)
+            guard count > 0 else { message.stringValue = "没有找到匹配项"; return }
+            let range = NSRange(location: 0, length: (text as NSString).length)
+            guard editor.shouldChangeText(in: range, replacementString: result) else { return }
+            editor.textStorage?.replaceCharacters(in: range, with: result); editor.didChangeText(); lastZero = nil
+            message.stringValue = "已替换 \(count) 处"
+        } catch { report(error) }
+    }
+}
