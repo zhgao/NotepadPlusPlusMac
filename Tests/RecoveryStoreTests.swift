@@ -15,6 +15,11 @@ import Darwin
         try RecoveryStore.save(snapshot, to: file)
         let restored = try RecoveryStore.load(from: file)
         precondition(restored == snapshot)
+        let oldJSON = Data("{\"version\":1,\"savedAt\":1,\"documents\":[{\"originalPath\":\"/tmp/old\",\"text\":\"旧版\"}]}".utf8)
+        let old = try JSONDecoder().decode(RecoverySnapshot.self, from: oldJSON)
+        precondition(old.documents[0].text == "旧版" && old.documents[0].originalBytes == nil)
+        let full = RecoverySnapshot(version: 1, savedAt: Date(timeIntervalSince1970: 3), documents: [RecoveryDocument(originalPath: "/tmp/original", text: "edited", originalTargetPath: "/tmp/target", originalBytes: Data("baseline".utf8), format: "utf8", language: "SQL", cursor: 3)])
+        let decodedFull = try JSONDecoder().decode(RecoverySnapshot.self, from: JSONEncoder().encode(full)); precondition(decodedFull == full)
         // Legacy files have no lock marker and must not be misidentified as crashes.
         let legacy = try RecoveryStore.abandoned(in: directory); precondition(legacy.isEmpty)
         var lock: RecoverySessionLock? = try RecoverySessionLock(snapshotURL: file)

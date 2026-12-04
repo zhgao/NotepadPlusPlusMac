@@ -6,6 +6,14 @@ import Darwin
 struct RecoveryDocument: Codable, Equatable {
     let originalPath: String?
     let text: String
+    let originalTargetPath: String?
+    let originalBytes: Data?
+    let format: String?
+    let language: String?
+    let cursor: Int?
+    init(originalPath: String?, text: String, originalTargetPath: String? = nil, originalBytes: Data? = nil, format: String? = nil, language: String? = nil, cursor: Int? = nil) {
+        self.originalPath = originalPath; self.text = text; self.originalTargetPath = originalTargetPath; self.originalBytes = originalBytes; self.format = format; self.language = language; self.cursor = cursor
+    }
 }
 
 struct RecoverySnapshot: Codable, Equatable {

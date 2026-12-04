@@ -1,7 +1,7 @@
 import Foundation
 
 struct TextFileCodec {
-    enum Format: CaseIterable { case utf8, utf8BOM, utf16LE, utf16BE, gb18030 }
+    enum Format: String, CaseIterable { case utf8, utf8BOM, utf16LE, utf16BE, gb18030 }
     static let gb = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
     static func decode(_ data: Data) -> (String, Format)? {
         if data.starts(with: [0xEF, 0xBB, 0xBF]) { return String(data: data.dropFirst(3), encoding: .utf8).map { ($0, .utf8BOM) } }

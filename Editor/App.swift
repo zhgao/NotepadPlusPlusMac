@@ -173,7 +173,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 let alert = NSAlert(); alert.messageText = "发现未保存的恢复备份"
-                alert.informativeText = "发现 \(candidates.count) 份先前会话的备份。可选择打开备份，内容将恢复为未命名文件，不会覆盖原文件。旧版本备份仍可通过文件菜单手动打开。"
+                alert.informativeText = "发现 \(candidates.count) 份先前会话的备份。可恢复为未命名副本，或在条件允许时选择关联原文件；恢复本身不会写入原文件。旧版本备份仍可通过文件菜单手动打开。"
                 alert.addButton(withTitle: "查看备份…"); alert.addButton(withTitle: "稍后")
                 if alert.runModal() == .alertFirstButtonReturn { self.restoreBackup(nil) }
             }
@@ -467,7 +467,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         recoveryTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in self?.recoveryTimer = nil; self?.saveRecovery() }
     }
     func saveRecovery() {
-        let items = documents.indices.filter { documents[$0].dirty }.map { RecoveryDocument(originalPath: documents[$0].url?.path, text: editors[$0].string) }
+        let items = documents.indices.filter { documents[$0].dirty }.map { i in
+            RecoveryDocument(originalPath: documents[i].url?.path, text: editors[i].string, originalTargetPath: documents[i].diskTargetURL?.path, originalBytes: documents[i].diskSnapshot, format: documents[i].format.rawValue, language: documents[i].language.rawValue, cursor: editors[i].selectedRange().location)
+        }
         persistRecovery(documents: items, synchronous: false)
     }
     func persistRecovery(documents items: [RecoveryDocument], synchronous: Bool) {
@@ -480,15 +482,39 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if synchronous { recoveryQueue.sync(execute: write) } else { recoveryQueue.async(execute: write) }
     }
     @objc func restoreBackup(_ sender: Any?) {
-        let panel = NSOpenPanel(); panel.message = "选择恢复备份；内容会作为未命名文件打开，原文件不会被覆盖。"; panel.allowedContentTypes = [.json]
+        let panel = NSOpenPanel(); panel.message = "选择要恢复的备份。"; panel.allowedContentTypes = [.json]
         panel.directoryURL = recoveryURL?.deletingLastPathComponent()
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let snapshot = try RecoveryStore.load(from: url)
             guard !snapshot.documents.isEmpty else { let alert = NSAlert(); alert.messageText = "此备份没有未保存的文档"; alert.runModal(); return }
-            for saved in snapshot.documents { newDocument(nil); let i = current; editors[i].string = saved.text; documents[i].dirty = true; editors[i].undoManager?.removeAllActions(); scheduleSyntax(editor: editors[i], document: documents[i]); scheduleMetrics(editor: editors[i], document: documents[i]) }
-            refresh(); scheduleRecovery()
+            var associate = false
+            if snapshot.documents.contains(where: { $0.originalPath != nil && $0.originalBytes != nil && $0.originalTargetPath != nil }) {
+                let alert = NSAlert(); alert.messageText = "如何恢复备份？"
+                alert.informativeText = "默认恢复为未命名副本。也可尝试关联原文件；文件已更改时，保存前会提示。无法安全关联的文档仍作为未命名副本打开。"
+                alert.addButton(withTitle: "恢复为未命名"); alert.addButton(withTitle: "尝试关联原文件"); alert.addButton(withTitle: "取消")
+                switch alert.runModal() { case .alertFirstButtonReturn: break; case .alertSecondButtonReturn: associate = true; default: return }
+            }
+            let unassociated = restoreDocuments(snapshot.documents, associateOriginals: associate)
+            if associate && unassociated > 0 { let alert = NSAlert(); alert.messageText = "部分备份已作为未命名副本恢复"; alert.informativeText = "\(unassociated) 个文档的原文件不可用、目标已改变、信息不完整或已在其他标签打开。"; alert.runModal() }
         } catch { NSAlert(error: error).runModal() }
+    }
+    @discardableResult func restoreDocuments(_ savedDocuments: [RecoveryDocument], associateOriginals: Bool) -> Int {
+        var unassociated = 0
+        for saved in savedDocuments {
+            let target = associateOriginals ? RecoveryBinding.target(for: saved, openTargets: documents.compactMap(\.diskTargetURL)) : nil
+            if associateOriginals && saved.originalPath != nil && target == nil { unassociated += 1 }
+            newDocument(nil); let i = current, doc = documents[i], editor = editors[i]
+            editor.string = saved.text; doc.dirty = true
+            if let name = saved.format, let format = TextFileCodec.Format(rawValue: name) { doc.format = format }
+            if let name = saved.language, let language = SyntaxLanguage(rawValue: name) { doc.language = language }
+            if let target { doc.url = target.url; doc.diskTargetURL = target.canonical; doc.diskSnapshot = target.baseline; doc.format = target.format }
+            let text = editor.string as NSString, cursor = min(max(0, saved.cursor ?? 0), text.length)
+            let safe = cursor < text.length ? text.rangeOfComposedCharacterSequence(at: cursor).location : cursor
+            editor.setSelectedRange(NSRange(location: safe, length: 0)); editor.undoManager?.removeAllActions()
+            scheduleSyntax(editor: editor, document: doc); scheduleMetrics(editor: editor, document: doc)
+        }
+        refresh(); scheduleRecovery(); return unassociated
     }
     func textViewDidChangeSelection(_ notification: Notification) { if let editor = notification.object as? NSTextView { highlightSQL(editor, allowValue: false) }; updateStatus() }
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) { for editor in editors { clearSQLHighlight(editor) }; updateStatus() }
