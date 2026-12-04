@@ -57,6 +57,15 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var wrapsLines = false
     var sqlHighlightEnabled = true
     private var highlightGeneration = 0
+    private let recoveryQueue = DispatchQueue(label: "notepadmac.recovery")
+    private let recoveryID = UUID().uuidString
+    private var recoveryTimer: Timer?
+    private var recoveryErrorReported = false
+    private var recoveryURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("NotepadPlusPlusMac/Recovery", isDirectory: true)
+            .appendingPathComponent("\(recoveryID).json")
+    }
     var current: Int { guard let item = tabs.selectedTabViewItem else { return 0 }; return max(0, tabs.indexOfTabViewItem(item)) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -95,6 +104,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         appMenu.addItem(withTitle: "退出 Notepad++Mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = NSMenuItem(); bar.addItem(file); let menu = NSMenu(title: "文件"); file.submenu = menu
         for (title, action, key) in [("新建", #selector(newDocument(_:)), "n"), ("打开…", #selector(openDocument(_:)), "o"), ("保存", #selector(saveDocument(_:)), "s"), ("全部保存", #selector(saveAll(_:)), ""), ("另存为…", #selector(saveAs(_:)), "S"), ("关闭标签", #selector(closeTab(_:)), "w")] { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        menu.addItem(withTitle: "恢复未保存的备份…", action: #selector(restoreBackup(_:)), keyEquivalent: "")
         let edit = NSMenuItem(); bar.addItem(edit); let em = NSMenu(title: "编辑"); edit.submenu = em
         em.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
         em.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
@@ -126,7 +136,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard TextFileCodec.encode(editors[current].string, format: format) != nil else {
             let alert = NSAlert(); alert.messageText = "无法无损转换编码"; alert.informativeText = "当前文本包含目标编码无法表示的字符。"; alert.runModal(); return
         }
-        doc.format = format; doc.dirty = true; refresh()
+        doc.format = format; doc.dirty = true; refresh(); scheduleRecovery()
     }
     @objc func reopenEncoding(_ sender: NSMenuItem) {
         guard documents.indices.contains(current), TextFileCodec.Format.allCases.indices.contains(sender.tag) else { return }
@@ -135,7 +145,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard let text = TextFileCodec.decode(original, as: format) else { let alert = NSAlert(); alert.messageText = "无法按所选编码无损读取"; alert.runModal(); return }
         if doc.dirty { let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "放弃当前未保存的更改？"; alert.informativeText = "重新读取将使用打开或上次保存时的文件内容。"; alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "放弃更改"); guard alert.runModal() == .alertSecondButtonReturn else { return } }
         editor.string = text; editor.undoManager?.removeAllActions(); doc.format = format; doc.dirty = TextFileCodec.encode(text, format: format) != original
-        scheduleSyntax(editor: editor, document: doc); clearSQLHighlight(editor); refresh()
+        scheduleSyntax(editor: editor, document: doc); clearSQLHighlight(editor); refresh(); scheduleRecovery()
     }
     @objc func convertLineEndings(_ sender: NSMenuItem) {
         guard editors.indices.contains(current), LineEnding.allCases.indices.contains(sender.tag) else { return }
@@ -273,7 +283,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                     guard alert.runModal() == .alertSecondButtonReturn else { return false }
                 }
             }
-            try data.write(to: url, options: .atomic); doc.url = url; doc.diskSnapshot = data; doc.dirty = false; refresh(); return true
+            try data.write(to: url, options: .atomic); doc.url = url; doc.diskSnapshot = data; doc.dirty = false; refresh(); scheduleRecovery(); return true
         } catch { NSAlert(error: error).runModal(); return false }
     }
     func confirm(_ i: Int) -> Bool {
@@ -281,10 +291,38 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let a = NSAlert(); a.messageText = "保存对“\(documents[i].title)”的更改？"; a.addButton(withTitle: "保存"); a.addButton(withTitle: "取消"); a.addButton(withTitle: "不保存")
         switch a.runModal() { case .alertFirstButtonReturn: return save(i, forcePanel: false); case .alertThirdButtonReturn: return true; default: return false }
     }
-    @objc func closeTab(_ sender: Any?) { let i = current; guard confirm(i) else { return }; tabs.removeTabViewItem(tabs.tabViewItem(at: i)); documents.remove(at: i); editors.remove(at: i); if documents.isEmpty { newDocument(nil) }; refresh() }
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { for i in documents.indices where !confirm(i) { return .terminateCancel }; return .terminateNow }
+    @objc func closeTab(_ sender: Any?) { let i = current; guard confirm(i) else { return }; tabs.removeTabViewItem(tabs.tabViewItem(at: i)); documents.remove(at: i); editors.remove(at: i); if documents.isEmpty { newDocument(nil) }; refresh(); scheduleRecovery() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { for i in documents.indices where !confirm(i) { return .terminateCancel }; recoveryTimer?.invalidate(); persistRecovery(documents: [], synchronous: true); return .terminateNow }
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
-    func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); scheduleSyntax(editor: editor, document: documents[i]); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh() }
+    func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); scheduleSyntax(editor: editor, document: documents[i]); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh(); scheduleRecovery() }
+    func scheduleRecovery() {
+        guard recoveryTimer == nil else { return }
+        recoveryTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in self?.recoveryTimer = nil; self?.saveRecovery() }
+    }
+    func saveRecovery() {
+        let items = documents.indices.filter { documents[$0].dirty }.map { RecoveryDocument(originalPath: documents[$0].url?.path, text: editors[$0].string) }
+        persistRecovery(documents: items, synchronous: false)
+    }
+    func persistRecovery(documents items: [RecoveryDocument], synchronous: Bool) {
+        guard let url = recoveryURL else { return }
+        let snapshot = RecoverySnapshot(version: 1, savedAt: Date(), documents: items)
+        let write = { [weak self] in
+            do { try RecoveryStore.save(snapshot, to: url) }
+            catch { DispatchQueue.main.async { [weak self] in guard let self, !self.recoveryErrorReported else { return }; self.recoveryErrorReported = true; let alert = NSAlert(error: error); alert.informativeText = "未保存内容的恢复备份写入失败，请尽快手动保存文件。\n\(error.localizedDescription)"; alert.runModal() } }
+        }
+        if synchronous { recoveryQueue.sync(execute: write) } else { recoveryQueue.async(execute: write) }
+    }
+    @objc func restoreBackup(_ sender: Any?) {
+        let panel = NSOpenPanel(); panel.message = "选择恢复备份；内容会作为未命名文件打开，原文件不会被覆盖。"; panel.allowedContentTypes = [.json]
+        panel.directoryURL = recoveryURL?.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let snapshot = try RecoveryStore.load(from: url)
+            guard !snapshot.documents.isEmpty else { let alert = NSAlert(); alert.messageText = "此备份没有未保存的文档"; alert.runModal(); return }
+            for saved in snapshot.documents { newDocument(nil); let i = current; editors[i].string = saved.text; documents[i].dirty = true; editors[i].undoManager?.removeAllActions(); scheduleSyntax(editor: editors[i], document: documents[i]) }
+            refresh(); scheduleRecovery()
+        } catch { NSAlert(error: error).runModal() }
+    }
     func textViewDidChangeSelection(_ notification: Notification) { if let editor = notification.object as? NSTextView { highlightSQL(editor, allowValue: false) }; updateStatus() }
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) { for editor in editors { clearSQLHighlight(editor) }; updateStatus() }
     func refresh() { for i in documents.indices { tabs.tabViewItem(at: i).label = documents[i].title }; updateStatus() }
