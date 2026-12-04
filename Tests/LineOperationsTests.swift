@@ -43,6 +43,26 @@ import Foundation
                 precondition(restored.0 == sample, "Indent round trip failed at \(start)..\(end) in \(sample.debugDescription)")
             } }
         }
+        let moveUp = apply("一\r\ntwo\nthree", LineOperations.move("一\r\ntwo\nthree", selection: NSRange(location: 3, length: 0), up: true))
+        precondition(moveUp.0 == "two\n一\r\nthree" && moveUp.1.location == 0)
+        let moveDown = apply("a\r\nb", LineOperations.move("a\r\nb", selection: NSRange(location: 0, length: 0), up: false))
+        precondition(moveDown.0 == "b\r\na" && moveDown.1.location == 3)
+        let multiMove = apply("top\n中\n文\nbottom", LineOperations.move("top\n中\n文\nbottom", selection: NSRange(location: 4, length: 4), up: true))
+        precondition(multiMove.0 == "中\n文\ntop\nbottom" && multiMove.1 == NSRange(location: 0, length: 4))
+        let endBlank = apply("a\n", LineOperations.move("a\n", selection: NSRange(location: 0, length: 0), up: false))
+        precondition(endBlank.0 == "\na" && endBlank.1.location == 1)
+        precondition(LineOperations.move("a\nb", selection: NSRange(location: 0, length: 0), up: true) == nil)
+        precondition(LineOperations.move("a\nb", selection: NSRange(location: 2, length: 0), up: false) == nil)
+        for sample in ["a\nb\nc", "a\r\nb\r\nc", "一\rB\nC", "a\n"] {
+            let length = (sample as NSString).length
+            for start in 0...length { for end in start...length {
+                if let down = LineOperations.move(sample, selection: NSRange(location: start, length: end - start), up: false) {
+                    let changed = apply(sample, down)
+                    guard let up = LineOperations.move(changed.0, selection: changed.1, up: true) else { fatalError("Cannot reverse move") }
+                    precondition(apply(changed.0, up).0 == sample, "Move round trip failed at \(start)..\(end) in \(sample.debugDescription)")
+                }
+            } }
+        }
         print("Line operations tests passed")
     }
 }

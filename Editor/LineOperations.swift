@@ -74,4 +74,47 @@ enum LineOperations {
         let end = selection.length == 0 ? start : mapped(NSMaxRange(selection), includeAtPoint: false)
         return Edit(range: range, replacement: mutable as String, selection: NSRange(location: start, length: max(0, end - start)))
     }
+    private static func endingLength(_ text: NSString, _ range: NSRange) -> Int {
+        let end = NSMaxRange(range)
+        guard range.length > 0 else { return 0 }
+        if text.character(at: end - 1) == 10 { return range.length > 1 && text.character(at: end - 2) == 13 ? 2 : 1 }
+        return text.character(at: end - 1) == 13 ? 1 : 0
+    }
+    static func move(_ string: String, selection: NSRange, up: Bool) -> Edit? {
+        let text = string as NSString
+        guard let block = lineRange(text, selection: selection), text.length > 0 else { return nil }
+        let blockEnd = NSMaxRange(block), blockEnding = endingLength(text, block)
+        if up {
+            guard block.location > 0 else { return nil }
+            let previous = text.lineRange(for: NSRange(location: block.location - 1, length: 0))
+            guard NSMaxRange(previous) == block.location else { return nil }
+            let previousEnding = endingLength(text, previous)
+            guard previousEnding > 0 else { return nil }
+            let before = text.substring(with: previous), moving = text.substring(with: block)
+            let replacement: String
+            if blockEnding > 0 { replacement = moving + before }
+            else {
+                let content = text.substring(with: NSRange(location: previous.location, length: previous.length - previousEnding))
+                let separator = text.substring(with: NSRange(location: block.location - previousEnding, length: previousEnding))
+                replacement = moving + separator + content
+            }
+            let newStart = previous.location + min(selection.location - block.location, block.length)
+            return Edit(range: NSRange(location: previous.location, length: previous.length + block.length), replacement: replacement, selection: NSRange(location: newStart, length: min(selection.length, block.length - (newStart - previous.location))))
+        }
+        guard blockEnding > 0 else { return nil }
+        let next: NSRange
+        if blockEnd < text.length { next = text.lineRange(for: NSRange(location: blockEnd, length: 0)) }
+        else { next = NSRange(location: blockEnd, length: 0) }
+        let nextEnding = endingLength(text, next)
+        let moving = text.substring(with: block), following = text.substring(with: next)
+        let replacement: String, shift: Int, selectedLimit: Int
+        if nextEnding > 0 { replacement = following + moving; shift = next.length; selectedLimit = block.length }
+        else {
+            let separator = text.substring(with: NSRange(location: blockEnd - blockEnding, length: blockEnding))
+            let content = text.substring(with: NSRange(location: block.location, length: block.length - blockEnding))
+            replacement = following + separator + content; shift = next.length + blockEnding; selectedLimit = block.length - blockEnding
+        }
+        let relative = min(selection.location - block.location, selectedLimit)
+        return Edit(range: NSRange(location: block.location, length: block.length + next.length), replacement: replacement, selection: NSRange(location: block.location + shift + relative, length: min(selection.length, selectedLimit - relative)))
+    }
 }

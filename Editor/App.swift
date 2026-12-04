@@ -218,6 +218,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "删除行", action: #selector(deleteLines(_:)), keyEquivalent: "K")
         em.addItem(withTitle: "增加缩进", action: #selector(indentLines(_:)), keyEquivalent: "]")
         em.addItem(withTitle: "减少缩进", action: #selector(unindentLines(_:)), keyEquivalent: "[")
+        for (title, action, key) in [("向上移动行", #selector(moveLinesUp(_:)), NSUpArrowFunctionKey), ("向下移动行", #selector(moveLinesDown(_:)), NSDownArrowFunctionKey)] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: String(UnicodeScalar(key)!)); item.keyEquivalentModifierMask = [.command, .option]; em.addItem(item)
+        }
         let view = NSMenuItem(); bar.addItem(view); let vm = NSMenu(title: "视图"); view.submenu = vm
         vm.addItem(withTitle: "自动换行", action: #selector(toggleWrap(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "放大字体", action: #selector(zoomIn(_:)), keyEquivalent: "+")
@@ -355,6 +358,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func deleteLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.delete(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func indentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: false), to: editor) }
     @objc func unindentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: true), to: editor) }
+    @objc func moveLinesUp(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: true), to: editor) }
+    @objc func moveLinesDown(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: false), to: editor) }
     @objc func goToLine(_ sender: Any?) {
         guard !editors.isEmpty else { return }
         let editor = editors[current], text = editor.string as NSString
