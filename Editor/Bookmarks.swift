@@ -1,0 +1,38 @@
+import Foundation
+
+// Line numbers are zero-based and belong to one document.
+struct Bookmarks {
+    var positions: [UUID: Int] = [:]
+    var lines: Set<Int> { Set(positions.values) }
+    mutating func toggle(_ line: Int) {
+        let matches = positions.filter { $0.value == line }.map(\.key)
+        if matches.isEmpty { positions[UUID()] = line } else { for id in matches { positions.removeValue(forKey: id) } }
+    }
+    func next(after line: Int, backwards: Bool) -> Int? {
+        guard !lines.isEmpty else { return nil }
+        let sorted = lines.sorted()
+        return backwards ? (sorted.last(where: { $0 < line }) ?? sorted.last) : (sorted.first(where: { $0 > line }) ?? sorted.first)
+    }
+    mutating func apply(old: String, range: NSRange, replacement: String) {
+        guard !lines.isEmpty else { return }
+        let text = old as NSString
+        guard range.location != NSNotFound, range.location <= text.length, range.length <= text.length - range.location else { return }
+        let before = TextMetrics(old), result = text.replacingCharacters(in: range, with: replacement), after = TextMetrics(result)
+        let first = before.lineNumber(at: range.location) - 1, replacementMetrics = TextMetrics(replacement)
+        let replacementLines = replacementMetrics.starts.count - 1
+        let delta = (replacement as NSString).length - range.length
+        for (id, line) in positions {
+            guard before.starts.indices.contains(line) else { positions.removeValue(forKey: id); continue }
+            let offset = before.starts[line]
+            let target: Int
+            if offset < range.location { target = offset }
+            else if offset >= NSMaxRange(range) { target = offset + delta }
+            else {
+                let relative = min(max(0, line - first), replacementLines)
+                let replacementStart = replacementMetrics.starts[relative]
+                target = range.location + replacementStart
+            }
+            positions[id] = after.lineNumber(at: target) - 1
+        }
+    }
+}

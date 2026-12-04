@@ -11,6 +11,7 @@ final class SQLTextView: NSTextView {
 
 final class LineRuler: NSRulerView {
     weak var editor: NSTextView?
+    weak var document: Document?
     init(scrollView: NSScrollView, editor: NSTextView) {
         self.editor = editor
         super.init(scrollView: scrollView, orientation: .verticalRuler)
@@ -29,11 +30,12 @@ final class LineRuler: NSRulerView {
             let glyph = layout.glyphIndexForCharacter(at: index)
             let y = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + offset
             if y > rect.maxY { break }
-            if y + 20 >= rect.minY { let label = "\(line)" as NSString; let size = label.size(withAttributes: attrs); label.draw(at: NSPoint(x: ruleThickness - size.width - 7, y: y), withAttributes: attrs) }
+            if y + 20 >= rect.minY { if document?.bookmarks.lines.contains(line - 1) == true { NSColor.systemBlue.setFill(); NSBezierPath(ovalIn: NSRect(x: 3, y: y + 3, width: 7, height: 7)).fill() }; let label = "\(line)" as NSString; let size = label.size(withAttributes: attrs); label.draw(at: NSPoint(x: ruleThickness - size.width - 7, y: y), withAttributes: attrs) }
             let range = text.lineRange(for: NSRange(location: index, length: 0)); index = NSMaxRange(range); line += 1
         }
         if text.length == 0 || text.substring(from: max(0, text.length - 1)) == "\n" {
             let y = layout.extraLineFragmentRect.minY + offset
+            if document?.bookmarks.lines.contains(line - 1) == true { NSColor.systemBlue.setFill(); NSBezierPath(ovalIn: NSRect(x: 3, y: y + 3, width: 7, height: 7)).fill() }
             ("\(line)" as NSString).draw(at: NSPoint(x: ruleThickness - 15, y: y), withAttributes: attrs)
         }
         _ = container
@@ -42,6 +44,7 @@ final class LineRuler: NSRulerView {
 }
 
 final class Document {
+    var bookmarks = Bookmarks()
     var url: URL?
     var text = ""
     var format: TextFileCodec.Format = .utf8
@@ -221,6 +224,10 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "复制行", action: #selector(duplicateLines(_:)), keyEquivalent: "d")
         em.addItem(withTitle: "删除行", action: #selector(deleteLines(_:)), keyEquivalent: "K")
         em.addItem(withTitle: "合并选中行", action: #selector(joinLines(_:)), keyEquivalent: "j")
+        em.addItem(withTitle: "切换书签", action: #selector(toggleBookmark(_:)), keyEquivalent: "")
+        em.addItem(withTitle: "下一个书签", action: #selector(nextBookmark(_:)), keyEquivalent: "")
+        em.addItem(withTitle: "上一个书签", action: #selector(previousBookmark(_:)), keyEquivalent: "")
+        em.addItem(withTitle: "清除所有书签", action: #selector(clearBookmarks(_:)), keyEquivalent: "")
         em.addItem(withTitle: "增加缩进", action: #selector(indentLines(_:)), keyEquivalent: "]")
         em.addItem(withTitle: "减少缩进", action: #selector(unindentLines(_:)), keyEquivalent: "[")
         for (title, action, key) in [("向上移动行", #selector(moveLinesUp(_:)), NSUpArrowFunctionKey), ("向下移动行", #selector(moveLinesDown(_:)), NSDownArrowFunctionKey)] {
@@ -262,7 +269,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard let original = doc.diskSnapshot else { let alert = NSAlert(); alert.messageText = "没有原始文件可重新读取"; alert.runModal(); return }
         guard let text = TextFileCodec.decode(original, as: format) else { let alert = NSAlert(); alert.messageText = "无法按所选编码无损读取"; alert.runModal(); return }
         if doc.dirty { let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "放弃当前未保存的更改？"; alert.informativeText = "重新读取将使用打开或上次保存时的文件内容。"; alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "放弃更改"); guard alert.runModal() == .alertSecondButtonReturn else { return } }
-        editor.string = text; editor.undoManager?.removeAllActions(); doc.format = format; doc.dirty = TextFileCodec.encode(text, format: format) != original
+        editor.string = text; editor.undoManager?.removeAllActions(); doc.bookmarks.positions.removeAll(); doc.format = format; doc.dirty = TextFileCodec.encode(text, format: format) != original
+        editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
         scheduleSyntax(editor: editor, document: doc); scheduleMetrics(editor: editor, document: doc); clearSQLHighlight(editor); refresh(); scheduleRecovery()
     }
     @objc func convertLineEndings(_ sender: NSMenuItem) {
@@ -379,7 +387,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard let ruler = editor.enclosingScrollView?.verticalRulerView else { return }
         let digits = String(document.metrics?.starts.count ?? 1).count
         let font = NSFont.monospacedSystemFont(ofSize: max(9, (editor.font?.pointSize ?? 13) - 2), weight: .regular)
-        let width = (String(repeating: "9", count: digits) as NSString).size(withAttributes: [.font: font]).width + 14
+        let width = (String(repeating: "9", count: digits) as NSString).size(withAttributes: [.font: font]).width + 22
         ruler.ruleThickness = max(48, ceil(width)); ruler.needsDisplay = true
     }
     @objc func zoomIn(_ sender: Any?) { setEditorFontSize(editorFontSize + 1) }
@@ -388,6 +396,25 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func duplicateLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.duplicate(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func deleteLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.delete(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func joinLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.join(editor.string, selection: editor.selectedRange()), to: editor) }
+    @objc func toggleBookmark(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; let line = TextMetrics(editor.string).lineNumber(at: editor.selectedRange().location) - 1; documents[current].bookmarks.toggle(line); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true }
+    @objc func clearBookmarks(_ sender: Any?) { guard editors.indices.contains(current) else { return }; documents[current].bookmarks.positions.removeAll(); editors[current].enclosingScrollView?.verticalRulerView?.needsDisplay = true }
+    @objc func nextBookmark(_ sender: Any?) { navigateBookmark(backwards: false) }
+    @objc func previousBookmark(_ sender: Any?) { navigateBookmark(backwards: true) }
+    func navigateBookmark(backwards: Bool) { guard editors.indices.contains(current) else { return }; let editor = editors[current], metrics = TextMetrics(editor.string); guard let line = documents[current].bookmarks.next(after: metrics.lineNumber(at: editor.selectedRange().location) - 1, backwards: backwards), metrics.starts.indices.contains(line) else { return }; let range = NSRange(location: metrics.starts[line], length: 0); editor.setSelectedRange(range); editor.scrollRangeToVisible(range); window.makeFirstResponder(editor) }
+    func restoreBookmarks(_ positions: [UUID: Int], document: Document, editor: NSTextView) {
+        let current = document.bookmarks.positions
+        editor.undoManager?.registerUndo(withTarget: self) { target in target.restoreBookmarks(current, document: document, editor: editor) }
+        for (id, line) in positions where document.bookmarks.positions[id] != nil { document.bookmarks.positions[id] = line }
+        editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
+    }
+    func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        guard let i = editors.firstIndex(of: textView), let replacementString, !documents[i].bookmarks.lines.isEmpty else { return true }
+        let doc = documents[i], old = doc.bookmarks.positions
+        doc.bookmarks.apply(old: textView.string, range: affectedCharRange, replacement: replacementString)
+        if textView.undoManager?.isUndoing == true || textView.undoManager?.isRedoing == true { return true }
+        if old != doc.bookmarks.positions { let updated = doc.bookmarks.positions; doc.bookmarks.positions = old; restoreBookmarks(updated, document: doc, editor: textView) }
+        return true
+    }
     @objc func indentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: false, spacesPerTab: indentationSettings.width, useSpaces: indentationSettings.useSpaces), to: editor) }
     @objc func unindentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: true, spacesPerTab: indentationSettings.width, useSpaces: indentationSettings.useSpaces), to: editor) }
     @objc func moveLinesUp(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: true), to: editor) }
@@ -421,7 +448,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular); editor.isVerticallyResizable = true; editor.isHorizontallyResizable = true; editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); editor.textContainer?.widthTracksTextView = false
         editor.allowsUndo = true; editor.usesFindBar = true; editor.delegate = self; scroll.documentView = editor; editors.append(editor)
         applyIndentationStyle(to: editor)
-        scroll.verticalRulerView = LineRuler(scrollView: scroll, editor: editor); scroll.hasVerticalRuler = true; scroll.rulersVisible = true
+        let ruler = LineRuler(scrollView: scroll, editor: editor); ruler.document = doc; scroll.verticalRulerView = ruler; scroll.hasVerticalRuler = true; scroll.rulersVisible = true
         if wrapsLines { applyWrap(to: editor) }
         let item = NSTabViewItem(identifier: doc); item.label = doc.title; item.view = scroll; tabs.addTabViewItem(item); tabs.selectTabViewItem(item); window.makeFirstResponder(editor); updateStatus()
     }
