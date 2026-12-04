@@ -44,6 +44,7 @@ final class Document {
     var diskSnapshot: Data?
     var language: SyntaxLanguage = .plain
     var syntaxGeneration = 0
+    let syntaxWorker = LatestWorkQueue()
     var dirty = false
     var title: String { (url?.lastPathComponent ?? "未命名") + (dirty ? " •" : "") }
 }
@@ -58,6 +59,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var sqlHighlightEnabled = true
     private var searchPanel: SearchPanel?
     private var highlightGeneration = 0
+    private let sqlWorker = LatestWorkQueue()
     private let recoveryQueue = DispatchQueue(label: "notepadmac.recovery")
     private let recoveryID = UUID().uuidString
     private var recoveryTimer: Timer?
@@ -202,12 +204,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     func scheduleSyntax(editor: NSTextView, document: Document) {
         document.syntaxGeneration += 1
+        document.syntaxWorker.invalidate()
         let generation = document.syntaxGeneration, text = editor.string, language = document.language
         let length = (text as NSString).length
         guard let layout = editor.layoutManager else { return }
         layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: length))
         guard language != .plain, length <= 500_000 else { return }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.15) { [weak editor, weak document] in
+        document.syntaxWorker.submit(after: 0.15) { [weak editor, weak document] in
             let tokens = SyntaxHighlighter.tokens(in: text, language: language)
             DispatchQueue.main.async { [weak editor, weak document] in
                 guard let editor, let document, document.syntaxGeneration == generation, let layout = editor.layoutManager else { return }
@@ -221,6 +224,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     func clearSQLHighlight(_ editor: NSTextView) {
         highlightGeneration += 1
+        sqlWorker.invalidate()
         guard let layout = editor.layoutManager else { return }
         layout.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: (editor.string as NSString).length))
     }
@@ -232,8 +236,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         // Parsing is deliberately bounded: huge documents remain editable without pauses.
         guard (snapshot as NSString).length <= 2_000_000 else { return }
         let generation = highlightGeneration
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.08) { [weak self, weak editor] in
-            guard let self else { return }
+        sqlWorker.submit(after: 0.08) { [weak self, weak editor] in
+            guard self != nil, editor != nil else { return }
             let match = SQLColumnHighlighter.match(snapshot, position: selection.location, allowValue: allowValue)
             DispatchQueue.main.async { [weak self, weak editor] in
                 guard let self, let editor, self.sqlHighlightEnabled, self.highlightGeneration == generation,

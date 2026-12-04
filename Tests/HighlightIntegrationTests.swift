@@ -1,0 +1,29 @@
+import AppKit
+
+@main struct Tests {
+    static func main() {
+        let application = NSApplication.shared; application.setActivationPolicy(.regular)
+        let delegate = App(); delegate.window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        delegate.newDocument(nil)
+        let editor = delegate.editors[0], document = delegate.documents[0]
+        let sql = "INSERT INTO t (id, name) VALUES (1, 'Alice');"
+        editor.string = sql; document.language = .sql
+        let ns = sql as NSString, column = ns.range(of: "name"), value = ns.range(of: "'Alice'")
+        editor.setSelectedRange(NSRange(location: column.location, length: 0))
+        delegate.scheduleSyntax(editor: editor, document: document)
+        delegate.highlightSQL(editor, allowValue: false)
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+            if editor.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil) != nil && editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: value.location, effectiveRange: nil) != nil { break }
+        }
+        precondition(editor.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil) != nil)
+        precondition(editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: column.location, effectiveRange: nil) != nil)
+        precondition(editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: value.location, effectiveRange: nil) != nil)
+        // Switching to plain text invalidates queued syntax and leaves SQL backgrounds intact.
+        document.language = .plain; delegate.scheduleSyntax(editor: editor, document: document)
+        precondition(editor.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil) == nil)
+        precondition(editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: value.location, effectiveRange: nil) != nil)
+        print("Syntax and SQL highlight integration passed")
+    }
+}
