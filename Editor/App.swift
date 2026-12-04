@@ -71,6 +71,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     private var recoverySessionLock: RecoverySessionLock?
     private var pendingOpenURLs: [URL] = []
     var recoveryDiscoveryEnabled = true
+    var sessionPersistenceEnabled = true
+    var sessionDirectoryOverride: URL?
+    private var sessionStore: SessionStore?
     private var recoveryURL: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("NotepadPlusPlusMac/Recovery", isDirectory: true)
@@ -106,9 +109,50 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         newDocument(nil)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if sessionPersistenceEnabled { restoreSavedSession() }
         let pending = pendingOpenURLs; pendingOpenURLs.removeAll()
         if !pending.isEmpty { openFiles(pending) }
         if recoveryDiscoveryEnabled { startRecoveryDiscovery() }
+    }
+    func restoreSavedSession() {
+        guard let directory = sessionDirectoryOverride ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("NotepadPlusPlusMac", isDirectory: true) else { return }
+        do { sessionStore = try SessionStore(directory: directory) }
+        catch {
+            let e = error as NSError
+            if e.domain != NSPOSIXErrorDomain || (e.code != Int(EWOULDBLOCK) && e.code != Int(EAGAIN)) { let alert = NSAlert(error: error); alert.informativeText = "无法打开上次会话；文件不会被修改。\n\(error.localizedDescription)"; alert.runModal() }
+            return
+        }
+        do {
+            guard let session = try sessionStore?.load() else { return }
+            var unavailable = 0
+            for item in session.items {
+                guard item.path.hasPrefix("/") else { unavailable += 1; continue }
+                let url = URL(fileURLWithPath: item.path)
+                guard let properties = try? url.resourceValues(forKeys: [.isRegularFileKey]), properties.isRegularFile == true,
+                      let data = try? Data(contentsOf: url), TextFileCodec.decode(data) != nil else { unavailable += 1; continue }
+                openFiles([url])
+                let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
+                guard let index = documents.firstIndex(where: { $0.url?.standardizedFileURL.resolvingSymlinksInPath() == canonical }) else { unavailable += 1; continue }
+                let editor = editors[index], text = editor.string as NSString
+                let cursor = min(max(0, item.cursor), text.length)
+                let safe = cursor < text.length ? text.rangeOfComposedCharacterSequence(at: cursor).location : cursor
+                editor.setSelectedRange(NSRange(location: safe, length: 0))
+                if let language = SyntaxLanguage(rawValue: item.language) { documents[index].language = language; scheduleSyntax(editor: editor, document: documents[index]) }
+            }
+            if let path = session.selectedPath, let index = documents.firstIndex(where: { $0.url?.path == path }) { tabs.selectTabViewItem(at: index); window.makeFirstResponder(editors[index]) }
+            refresh()
+            if unavailable > 0 { let alert = NSAlert(); alert.messageText = "部分上次打开的文件无法恢复"; alert.informativeText = "\(unavailable) 个文件已移动、不可读或编码无法识别。其他文件已恢复；本次不会覆盖上次的会话列表。"; alert.runModal(); sessionStore = nil }
+        } catch { let alert = NSAlert(error: error); alert.informativeText = "无法读取上次会话，现有会话记录未被修改。\n\(error.localizedDescription)"; alert.runModal(); sessionStore = nil }
+    }
+    func saveSession() {
+        guard let sessionStore else { return }
+        let items = documents.indices.compactMap { i -> SavedSession.Item? in
+            guard let url = documents[i].url else { return nil }
+            return SavedSession.Item(path: url.path, cursor: editors[i].selectedRange().location, language: documents[i].language.rawValue)
+        }
+        let selected = documents.indices.contains(current) ? documents[current].url?.path : nil
+        do { try sessionStore.save(SavedSession(version: 1, items: items, selectedPath: selected)) }
+        catch { let alert = NSAlert(error: error); alert.informativeText = "无法保存本次会话列表，文件内容不受影响。\n\(error.localizedDescription)"; alert.runModal() }
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         if window == nil { pendingOpenURLs.append(contentsOf: urls) }
@@ -361,7 +405,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         switch a.runModal() { case .alertFirstButtonReturn: return save(i, forcePanel: false); case .alertThirdButtonReturn: return true; default: return false }
     }
     @objc func closeTab(_ sender: Any?) { let i = current; guard confirm(i) else { return }; tabs.removeTabViewItem(tabs.tabViewItem(at: i)); documents.remove(at: i); editors.remove(at: i); if documents.isEmpty { newDocument(nil) }; refresh(); scheduleRecovery() }
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { for i in documents.indices where !confirm(i) { return .terminateCancel }; recoveryTimer?.invalidate(); persistRecovery(documents: [], synchronous: true); return .terminateNow }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { for i in documents.indices where !confirm(i) { return .terminateCancel }; saveSession(); recoveryTimer?.invalidate(); if recoveryDiscoveryEnabled { persistRecovery(documents: [], synchronous: true) }; return .terminateNow }
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
     func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); scheduleSyntax(editor: editor, document: documents[i]); scheduleMetrics(editor: editor, document: documents[i]); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh(); scheduleRecovery() }
     func scheduleMetrics(editor: NSTextView, document: Document) {
