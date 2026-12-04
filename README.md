@@ -24,6 +24,6 @@ UTF-8 BOM 和 UTF-16 的字节序会在保存时保留；文件在外部被修�
 
 正常退出后，下次启动会重新打开上次已保存的文件并恢复所选标签、光标和语言；未命名/未保存内容仍需通过恢复备份处理。会话路径记录在本机应用支持目录中，多个实例只有持锁者会读写会话。若上次文件不可用，会保留原会话列表，不用本次不完整的列表覆盖。
 
-SQL 列值关联高亮参考 [SQL Column Highlighter](https://github.com/zhgao/npp-sql-column-highlighter)：在 INSERT 语句中单击列名高亮每行对应值，双击值反查列名；可在 SQL 菜单关闭。它不是通用 SQL 语法着色。
+SQL 列值关联高亮参考 [SQL Column Highlighter](https://github.com/zhgao/npp-sql-column-highlighter)：在 INSERT 语句中单击列名高亮每行对应值，双击值反查列名；可在 SQL 菜单关闭。关联解析支持 PostgreSQL 的 `$tag$...$tag$` 字符串及 CR-only 注释换行；它不是通用 SQL 语法着色，也不覆盖全部方言。
 
 构建应用包：`bash scripts/package.sh`，生成 `dist/Notepad++Mac.app`。项目独立实现，参考 [Notepad++ 官方项目](https://github.com/notepad-plus-plus/notepad-plus-plus) 的基础编辑功能，并未包含其源码。
