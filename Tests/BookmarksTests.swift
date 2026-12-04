@@ -11,6 +11,19 @@ import Foundation
         precondition(marks.lines == [1, 3])
         marks.apply(old: "a\nb\nc\nd", range: NSRange(location: 0, length: 6), replacement: "  a\n  b\n  c\n")
         precondition(marks.lines == [1, 3])
+        var samples = [""]
+        for _ in 0..<4 { samples += samples.flatMap { prefix in ["a", "\r", "\n"].map { prefix + $0 } } }
+        for sample in Set(samples) {
+            let length = (sample as NSString).length, lineCount = TextMetrics(sample).starts.count
+            for start in 0...length { for end in start...length { for replacement in ["", "x", "\r", "\n", "\r\n"] {
+                var expected = Bookmarks(); for line in 0..<lineCount { expected.toggle(line) }
+                var actual = expected
+                let range = NSRange(location: start, length: end - start)
+                expected.remap(old: sample, range: range, replacement: replacement)
+                actual.apply(old: sample, range: range, replacement: replacement)
+                precondition(actual.positions == expected.positions, "Bookmark mapping differs for \(sample.debugDescription), \(range), \(replacement.debugDescription)")
+            } } }
+        }
         print("Bookmark model tests passed")
     }
 }

@@ -17,6 +17,17 @@ struct Bookmarks {
         guard !lines.isEmpty else { return }
         let text = old as NSString
         guard range.location != NSNotFound, range.location <= text.length, range.length <= text.length - range.location else { return }
+        let newline = CharacterSet(charactersIn: "\r\n")
+        let removedHasNewline = text.rangeOfCharacter(from: newline, options: [], range: range).location != NSNotFound
+        let insertedHasNewline = replacement.rangeOfCharacter(from: newline) != nil
+        // Changing text between a CR and LF can split or create a CRLF pair.
+        let touchesCRLFBoundary = range.location > 0 && NSMaxRange(range) < text.length && text.character(at: range.location - 1) == 13 && text.character(at: NSMaxRange(range)) == 10
+        guard removedHasNewline || insertedHasNewline || touchesCRLFBoundary else { return }
+        remap(old: old, range: range, replacement: replacement)
+    }
+    // Kept separate so tests can compare the fast path against the full mapping.
+    mutating func remap(old: String, range: NSRange, replacement: String) {
+        let text = old as NSString
         let before = TextMetrics(old), result = text.replacingCharacters(in: range, with: replacement), after = TextMetrics(result)
         let first = before.lineNumber(at: range.location) - 1, replacementMetrics = TextMetrics(replacement)
         let replacementLines = replacementMetrics.starts.count - 1
