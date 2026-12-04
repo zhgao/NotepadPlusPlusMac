@@ -23,6 +23,12 @@ import Foundation
         precondition(f.0 == "a")
         precondition(LineOperations.duplicate("", selection: NSRange(location: 0, length: 0)) == nil)
         precondition(LineOperations.delete("a", selection: NSRange(location: 3, length: 0)) == nil)
+        let joined = apply("head\n一\r\ntwo\rthree\nend", LineOperations.join("head\n一\r\ntwo\rthree\nend", selection: NSRange(location: 6, length: 9)))
+        precondition(joined.0 == "head\n一 two three\nend")
+        let boundary = apply("a\nb\nc\n", LineOperations.join("a\nb\nc\n", selection: NSRange(location: 0, length: 4)))
+        precondition(boundary.0 == "a b\nc\n")
+        precondition(LineOperations.join("a\nb", selection: NSRange(location: 0, length: 0)) == nil)
+        precondition(LineOperations.join("a\nb", selection: NSRange(location: 0, length: 1)) == nil)
         let multi = "一\r\n  二\r\n\t三", startThird = (multi as NSString).range(of: "\t三").location
         let selected = NSRange(location: 0, length: startThird)
         let indented = apply(multi, LineOperations.indent(multi, selection: selected, remove: false))

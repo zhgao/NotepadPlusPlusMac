@@ -32,6 +32,11 @@ import AppKit
         editor.string = "one\ntwo"; editor.setSelectedRange(NSRange(location: 0, length: 7)); editor.insertTab(nil)
         precondition(editor.string == "  one\n  two")
         editor.insertBacktab(nil); precondition(editor.string == "one\ntwo")
+        _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        editor.string = "a\r\nb\nc"; editor.setSelectedRange(NSRange(location: 0, length: 4))
+        delegate.joinLines(nil); precondition(editor.string == "a b\nc")
+        _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        editor.undoManager?.undo(); precondition(editor.string == "a\r\nb\nc")
         print("Multiline indent AppKit tests passed")
     }
 }

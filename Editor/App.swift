@@ -220,6 +220,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "跳转到行…", action: #selector(goToLine(_:)), keyEquivalent: "l")
         em.addItem(withTitle: "复制行", action: #selector(duplicateLines(_:)), keyEquivalent: "d")
         em.addItem(withTitle: "删除行", action: #selector(deleteLines(_:)), keyEquivalent: "K")
+        em.addItem(withTitle: "合并选中行", action: #selector(joinLines(_:)), keyEquivalent: "j")
         em.addItem(withTitle: "增加缩进", action: #selector(indentLines(_:)), keyEquivalent: "]")
         em.addItem(withTitle: "减少缩进", action: #selector(unindentLines(_:)), keyEquivalent: "[")
         for (title, action, key) in [("向上移动行", #selector(moveLinesUp(_:)), NSUpArrowFunctionKey), ("向下移动行", #selector(moveLinesDown(_:)), NSDownArrowFunctionKey)] {
@@ -386,6 +387,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func resetZoom(_ sender: Any?) { setEditorFontSize(13) }
     @objc func duplicateLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.duplicate(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func deleteLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.delete(editor.string, selection: editor.selectedRange()), to: editor) }
+    @objc func joinLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.join(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func indentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: false, spacesPerTab: indentationSettings.width, useSpaces: indentationSettings.useSpaces), to: editor) }
     @objc func unindentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: true, spacesPerTab: indentationSettings.width, useSpaces: indentationSettings.useSpaces), to: editor) }
     @objc func moveLinesUp(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: true), to: editor) }

@@ -80,6 +80,16 @@ enum LineOperations {
         if text.character(at: end - 1) == 10 { return range.length > 1 && text.character(at: end - 2) == 13 ? 2 : 1 }
         return text.character(at: end - 1) == 13 ? 1 : 0
     }
+    static func join(_ string: String, selection: NSRange) -> Edit? {
+        let text = string as NSString
+        guard selection.length > 0, let range = lineRange(text, selection: selection) else { return nil }
+        let end = NSMaxRange(range) - endingLength(text, range)
+        guard end > range.location else { return nil }
+        let body = text.substring(with: NSRange(location: range.location, length: end - range.location))
+        let replacement = body.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ")
+        guard body != replacement else { return nil }
+        return Edit(range: NSRange(location: range.location, length: end - range.location), replacement: replacement, selection: NSRange(location: range.location, length: (replacement as NSString).length))
+    }
     static func move(_ string: String, selection: NSRange, up: Bool) -> Edit? {
         let text = string as NSString
         guard let block = lineRange(text, selection: selection), text.length > 0 else { return nil }
