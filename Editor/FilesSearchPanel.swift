@@ -1,0 +1,76 @@
+import AppKit
+
+final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 480), styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
+    private let path = NSTextField(labelWithString: "尚未选择文件夹")
+    private let query = NSTextField()
+    private let regex = NSButton(checkboxWithTitle: "正则表达式", target: nil, action: nil)
+    private let caseSensitive = NSButton(checkboxWithTitle: "区分大小写", target: nil, action: nil)
+    private let wholeWord = NSButton(checkboxWithTitle: "全词匹配", target: nil, action: nil)
+    private let recursive = NSButton(checkboxWithTitle: "包含子文件夹", target: nil, action: nil)
+    private let message = NSTextField(labelWithString: "")
+    private let table = NSTableView()
+    private var directory: URL?
+    private var hits: [FileSearchHit] = []
+    private var cancellation: SearchCancellation?
+    private var generation = 0
+    var onOpen: (FileSearchHit) -> Void
+
+    init(onOpen: @escaping (FileSearchHit) -> Void) {
+        self.onOpen = onOpen; super.init()
+        panel.title = "在文件夹中查找"; panel.isReleasedWhenClosed = false; panel.delegate = self
+        let stack = NSStackView(); stack.orientation = .vertical; stack.spacing = 8; stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        let choose = NSButton(title: "选择文件夹…", target: self, action: #selector(chooseFolder(_:)))
+        path.lineBreakMode = .byTruncatingMiddle
+        let folderRow = NSStackView(views: [choose, path]); folderRow.orientation = .horizontal
+        stack.addArrangedSubview(folderRow)
+        let queryRow = NSStackView(views: [NSTextField(labelWithString: "查找："), query]); queryRow.orientation = .horizontal
+        stack.addArrangedSubview(queryRow); recursive.state = .on
+        stack.addArrangedSubview(NSStackView(views: [regex, caseSensitive, wholeWord, recursive]))
+        stack.addArrangedSubview(NSStackView(views: [NSButton(title: "查找全部", target: self, action: #selector(search(_:))), NSButton(title: "取消搜索", target: self, action: #selector(cancel(_:)))]))
+        for (name, width) in [("文件", 230.0), ("行", 55.0), ("内容", 430.0)] { let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(name)); col.title = name; col.width = width; table.addTableColumn(col) }
+        table.delegate = self; table.dataSource = self; table.target = self; table.doubleAction = #selector(openSelected(_:))
+        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.documentView = table
+        stack.addArrangedSubview(scroll); stack.addArrangedSubview(message)
+        panel.contentView = stack
+        query.widthAnchor.constraint(greaterThanOrEqualToConstant: 420).isActive = true
+        scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
+        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
+    }
+    func show() { panel.center(); panel.makeKeyAndOrderFront(nil) }
+    func setDirectory(_ url: URL) { cancellation?.cancel(); generation += 1; hits = []; table.reloadData(); message.stringValue = ""; directory = url; path.stringValue = url.path }
+    @objc private func chooseFolder(_ sender: Any?) {
+        let picker = NSOpenPanel(); picker.canChooseFiles = false; picker.canChooseDirectories = true; picker.allowsMultipleSelection = false
+        if picker.runModal() == .OK, let url = picker.url { setDirectory(url) }
+    }
+    @objc private func cancel(_ sender: Any?) { cancellation?.cancel() }
+    @objc private func search(_ sender: Any?) {
+        guard let directory else { message.stringValue = "请先选择文件夹"; return }
+        let options = SearchOptions(regex: regex.state == .on, caseSensitive: caseSensitive.state == .on, wholeWord: wholeWord.state == .on)
+        let term = query.stringValue, includeSubfolders = recursive.state == .on
+        do { _ = try SearchEngine.expression(term, options: options) } catch { message.stringValue = "查找失败：\(error.localizedDescription)"; return }
+        cancellation?.cancel(); let token = SearchCancellation(); cancellation = token; generation += 1; let run = generation
+        hits = []; table.reloadData(); message.stringValue = "正在搜索…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try FilesSearch.search(directory: directory, query: term, options: options, recursive: includeSubfolders, cancellation: token) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == run else { return }
+                switch result {
+                case .success(let report):
+                    self.hits = report.hits; self.table.reloadData()
+                    self.message.stringValue = "\(report.cancelled ? "已取消；" : "")找到 \(report.hits.count) 处，扫描 \(report.scanned) 个文件，跳过 \(report.skipped) 个\(report.truncated ? "；已达结果上限" : "")"
+                case .failure(let error): self.message.stringValue = "搜索失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+    func windowWillClose(_ notification: Notification) { cancellation?.cancel(); generation += 1; message.stringValue = "搜索已取消" }
+    func numberOfRows(in tableView: NSTableView) -> Int { hits.count }
+    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+        guard hits.indices.contains(row), let column else { return nil }
+        let hit = hits[row], label = NSTextField(labelWithString: "")
+        switch column.identifier.rawValue { case "文件": label.stringValue = hit.url.path; case "行": label.stringValue = "\(hit.line)"; default: label.stringValue = hit.preview }
+        label.lineBreakMode = .byTruncatingMiddle; return label
+    }
+    @objc private func openSelected(_ sender: Any?) { let row = table.selectedRow; guard hits.indices.contains(row) else { return }; onOpen(hits[row]) }
+}

@@ -1,0 +1,30 @@
+import Foundation
+
+@main struct Tests {
+    static func main() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sub = root.appendingPathComponent("sub"); try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+        try Data("中文 Cat\r\ncat 中文\n".utf8).write(to: root.appendingPathComponent("a.txt"))
+        try TextFileCodec.encode("cat 中文\r", format: .utf16LE)!.write(to: sub.appendingPathComponent("b.txt"))
+        try Data([0, 1, 2, 99, 97, 116]).write(to: root.appendingPathComponent("binary"))
+        try Data("cat".utf8).write(to: root.appendingPathComponent(".hidden"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: sub)
+        let cancel = SearchCancellation(), opts = SearchOptions(regex: false, caseSensitive: false, wholeWord: true)
+        let all = try FilesSearch.search(directory: root, query: "cat", options: opts, recursive: true, cancellation: cancel)
+        precondition(all.hits.count == 3 && all.scanned == 2 && all.skipped >= 2)
+        let a = all.hits.filter { $0.url.lastPathComponent == "a.txt" }; precondition(a.map(\.line) == [1, 2])
+        precondition(FilesSearch.canNavigate(a[0], in: "中文 Cat\r\ncat 中文\n"))
+        precondition(!FilesSearch.canNavigate(a[0], in: "中文 Dog\r\ncat 中文\n"))
+        precondition(all.hits.contains { $0.url.lastPathComponent == "b.txt" && $0.preview == "cat 中文" })
+        let shallow = try FilesSearch.search(directory: root, query: "cat", options: opts, recursive: false, cancellation: cancel)
+        precondition(shallow.hits.count == 2)
+        let limited = try FilesSearch.search(directory: root, query: "cat", options: opts, recursive: true, cancellation: cancel, maxHits: 1)
+        precondition(limited.hits.count == 1 && limited.truncated)
+        cancel.cancel(); let stopped = try FilesSearch.search(directory: root, query: "cat", options: opts, recursive: true, cancellation: cancel)
+        precondition(stopped.cancelled && stopped.hits.isEmpty)
+        do { _ = try FilesSearch.search(directory: root, query: "(", options: SearchOptions(regex: true), recursive: true, cancellation: SearchCancellation()); fatalError("Invalid regex accepted") } catch {}
+        print("Files search tests passed")
+    }
+}

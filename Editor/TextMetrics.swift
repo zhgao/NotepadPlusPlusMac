@@ -21,12 +21,15 @@ struct TextMetrics {
         else if cr > 0 { lineEnding = LineEnding.mac.rawValue }
         else { lineEnding = LineEnding.unix.rawValue }
     }
-    func position(in text: NSString, offset: Int) -> (line: Int, column: Int) {
+    func lineNumber(at offset: Int) -> Int {
         let position = min(max(0, offset), length)
         var low = 0, high = starts.count
         while low < high { let mid = low + (high - low) / 2; if starts[mid] <= position { low = mid + 1 } else { high = mid } }
-        let index = max(0, low - 1), start = starts[index]
+        return max(0, low - 1) + 1
+    }
+    func position(in text: NSString, offset: Int) -> (line: Int, column: Int) {
+        let position = min(max(0, offset), length), line = lineNumber(at: offset), start = starts[line - 1]
         let prefix = text.substring(with: NSRange(location: start, length: position - start))
-        return (index + 1, prefix.count + 1)
+        return (line, prefix.count + 1)
     }
 }

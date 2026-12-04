@@ -9,6 +9,7 @@ import Foundation
         let first = metrics.position(in: ns, offset: 3); precondition(first.line == 1 && first.column == 3)
         let second = metrics.position(in: ns, offset: 5); precondition(second.line == 2 && second.column == 1)
         let last = metrics.position(in: ns, offset: ns.length); precondition(last.line == 4 && last.column == 1)
+        precondition(metrics.lineNumber(at: 5) == 2 && metrics.lineNumber(at: ns.length) == 4)
         precondition(TextMetrics("").starts == [0])
         precondition(TextMetrics("a\r\nb").lineEnding == LineEnding.windows.rawValue)
         precondition(TextMetrics("a\rb").lineEnding == LineEnding.mac.rawValue)

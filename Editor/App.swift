@@ -61,6 +61,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var wrapsLines = false
     var sqlHighlightEnabled = true
     private var searchPanel: SearchPanel?
+    private var filesSearchPanel: FilesSearchPanel?
     private var highlightGeneration = 0
     private let sqlWorker = LatestWorkQueue()
     private let recoveryQueue = DispatchQueue(label: "notepadmac.recovery")
@@ -134,6 +135,21 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if searchPanel == nil { searchPanel = SearchPanel { [weak self] in guard let self, self.editors.indices.contains(self.current) else { return nil }; return self.editors[self.current] } }
         searchPanel?.show()
     }
+    @objc func showFilesSearch(_ sender: Any?) {
+        if filesSearchPanel == nil { filesSearchPanel = FilesSearchPanel { [weak self] hit in self?.openSearchHit(hit) } }
+        filesSearchPanel?.show()
+    }
+    func openSearchHit(_ hit: FileSearchHit) {
+        openFiles([hit.url])
+        let canonical = hit.url.standardizedFileURL.resolvingSymlinksInPath()
+        guard let index = documents.firstIndex(where: { $0.url?.standardizedFileURL.resolvingSymlinksInPath() == canonical }) else { return }
+        let editor = editors[index]
+        guard FilesSearch.canNavigate(hit, in: editor.string) else {
+            let alert = NSAlert(); alert.messageText = "文件内容已改变"; alert.informativeText = "搜索结果可能已过期；请保存需要保留的修改后重新搜索。"; alert.runModal(); return
+        }
+        tabs.selectTabViewItem(at: index); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(editor)
+        editor.setSelectedRange(hit.range); editor.scrollRangeToVisible(hit.range)
+    }
     func makeMenu() {
         let bar = NSMenu(); NSApp.mainMenu = bar
         let app = NSMenuItem(); bar.addItem(app); let appMenu = NSMenu(); app.submenu = appMenu
@@ -148,6 +164,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         for (title, action, key) in [("剪切", #selector(NSText.cut(_:)), "x"), ("复制", #selector(NSText.copy(_:)), "c"), ("粘贴", #selector(NSText.paste(_:)), "v"), ("全选", #selector(NSText.selectAll(_:)), "a")] { em.addItem(withTitle: title, action: action, keyEquivalent: key) }
         em.addItem(withTitle: "查找与替换", action: #selector(showFind(_:)), keyEquivalent: "f")
         em.addItem(withTitle: "高级查找与正则替换…", action: #selector(showAdvancedFind(_:)), keyEquivalent: "h")
+        em.addItem(withTitle: "在文件夹中查找…", action: #selector(showFilesSearch(_:)), keyEquivalent: "F")
         em.addItem(withTitle: "跳转到行…", action: #selector(goToLine(_:)), keyEquivalent: "l")
         em.addItem(withTitle: "复制行", action: #selector(duplicateLines(_:)), keyEquivalent: "d")
         em.addItem(withTitle: "删除行", action: #selector(deleteLines(_:)), keyEquivalent: "K")
