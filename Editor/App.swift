@@ -45,6 +45,7 @@ final class Document {
     var text = ""
     var format: TextFileCodec.Format = .utf8
     var diskSnapshot: Data?
+    var diskTargetURL: URL?
     var language: SyntaxLanguage = .plain
     var syntaxGeneration = 0
     let syntaxWorker = LatestWorkQueue()
@@ -132,11 +133,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             for item in session.items {
                 guard item.path.hasPrefix("/") else { unavailable += 1; continue }
                 let url = URL(fileURLWithPath: item.path)
-                guard let properties = try? url.resourceValues(forKeys: [.isRegularFileKey]), properties.isRegularFile == true,
-                      let data = try? Data(contentsOf: url), TextFileCodec.decode(data) != nil else { unavailable += 1; continue }
-                openFiles([url])
                 let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
-                guard let index = documents.firstIndex(where: { $0.url?.standardizedFileURL.resolvingSymlinksInPath() == canonical }) else { unavailable += 1; continue }
+                guard let properties = try? canonical.resourceValues(forKeys: [.isRegularFileKey]), properties.isRegularFile == true,
+                      let data = try? Data(contentsOf: canonical), TextFileCodec.decode(data) != nil else { unavailable += 1; continue }
+                openFiles([url])
+                guard let index = documents.firstIndex(where: { $0.diskTargetURL == canonical }) else { unavailable += 1; continue }
                 let editor = editors[index], text = editor.string as NSString
                 let cursor = min(max(0, item.cursor), text.length)
                 let safe = cursor < text.length ? text.rangeOfComposedCharacterSequence(at: cursor).location : cursor
@@ -190,7 +191,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     func openSearchHit(_ hit: FileSearchHit) {
         openFiles([hit.url])
         let canonical = hit.url.standardizedFileURL.resolvingSymlinksInPath()
-        guard let index = documents.firstIndex(where: { $0.url?.standardizedFileURL.resolvingSymlinksInPath() == canonical }) else { return }
+        guard let index = documents.firstIndex(where: { $0.diskTargetURL == canonical }) else { return }
         let editor = editors[index]
         guard FilesSearch.canNavigate(hit, in: editor.string) else {
             let alert = NSAlert(); alert.messageText = "文件内容已改变"; alert.informativeText = "搜索结果可能已过期；请保存需要保留的修改后重新搜索。"; alert.runModal(); return
@@ -401,14 +402,14 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             do {
                 guard url.isFileURL else { throw NSError(domain: "NoteMac", code: 3, userInfo: [NSLocalizedDescriptionKey: "只支持打开本地文件。"]) }
                 let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
-                if let index = documents.firstIndex(where: { $0.url?.standardizedFileURL.resolvingSymlinksInPath() == canonical }) {
+                if let index = documents.firstIndex(where: { $0.diskTargetURL == canonical }) {
                     tabs.selectTabViewItem(at: index); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(editors[index]); continue
                 }
-                let properties = try url.resourceValues(forKeys: [.isRegularFileKey])
+                let properties = try canonical.resourceValues(forKeys: [.isRegularFileKey])
                 guard properties.isRegularFile == true else { throw NSError(domain: "NoteMac", code: 4, userInfo: [NSLocalizedDescriptionKey: "请选择普通文本文件。"] ) }
-                let data = try Data(contentsOf: url)
+                let data = try Data(contentsOf: canonical)
                 guard let pair = TextFileCodec.decode(data) else { throw NSError(domain: "NoteMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法识别文件编码"]) }
-                newDocument(nil); let doc = documents[current]; doc.url = url; doc.format = pair.1; doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url); editors[current].string = pair.0; scheduleSyntax(editor: editors[current], document: doc); scheduleMetrics(editor: editors[current], document: doc); refresh()
+                newDocument(nil); let doc = documents[current]; doc.url = url; doc.diskTargetURL = canonical; doc.format = pair.1; doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url); editors[current].string = pair.0; scheduleSyntax(editor: editors[current], document: doc); scheduleMetrics(editor: editors[current], document: doc); refresh()
             } catch { NSAlert(error: error).runModal() }
         }
     }
@@ -420,8 +421,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard let url = target else { return false }
         do {
             guard let data = TextFileCodec.encode(editors[i].string, format: doc.format) else { throw NSError(domain: "NoteMac", code: 2, userInfo: [NSLocalizedDescriptionKey: "当前编码无法保存部分字符，请使用其他编辑器转换为 UTF-8。"]) }
-            if let originalURL = doc.url, let snapshot = doc.diskSnapshot, originalURL.standardizedFileURL == url.standardizedFileURL {
-                let change = try FileChangeCheck.check(url: url, original: snapshot)
+            let isOriginalPath = doc.url?.standardizedFileURL == url.standardizedFileURL
+            let destination = try FileSaveSafety.destination(for: url, expected: isOriginalPath ? doc.diskTargetURL : nil)
+            if documents.indices.contains(where: { $0 != i && documents[$0].diskTargetURL == destination }) {
+                throw NSError(domain: "NoteMac", code: 5, userInfo: [NSLocalizedDescriptionKey: "目标文件已在另一个标签中打开，请先关闭该标签或选择其他位置。"])
+            }
+            if let snapshot = doc.diskSnapshot, destination == doc.diskTargetURL {
+                let change = try FileChangeCheck.check(url: destination, original: snapshot)
                 if change != .unchanged {
                     let alert = NSAlert(); alert.alertStyle = .warning
                     alert.messageText = change == .missing ? "文件已被移动或删除" : "文件已被其他程序修改"
@@ -430,7 +436,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                     guard alert.runModal() == .alertSecondButtonReturn else { return false }
                 }
             }
-            try data.write(to: url, options: .atomic); doc.url = url; doc.diskSnapshot = data; doc.dirty = false; refresh(); scheduleRecovery(); return true
+            _ = try FileSaveSafety.destination(for: url, expected: destination)
+            try data.write(to: destination, options: .atomic); doc.url = url; doc.diskTargetURL = destination; doc.diskSnapshot = data; doc.dirty = false; refresh(); scheduleRecovery(); return true
         } catch { NSAlert(error: error).runModal(); return false }
     }
     func confirm(_ i: Int) -> Bool {

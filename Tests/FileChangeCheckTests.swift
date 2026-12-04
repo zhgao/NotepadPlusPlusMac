@@ -13,6 +13,17 @@ import Foundation
         let modified = try FileChangeCheck.check(url: file, original: original); precondition(modified == .modified)
         try FileManager.default.removeItem(at: file)
         let missing = try FileChangeCheck.check(url: file, original: original); precondition(missing == .missing)
+        let targetA = dir.appendingPathComponent("target-a.txt"), targetB = dir.appendingPathComponent("target-b.txt"), link = dir.appendingPathComponent("link.txt")
+        try original.write(to: targetA); try original.write(to: targetB)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: targetA)
+        let destination = try FileSaveSafety.destination(for: link, expected: nil)
+        try Data("updated".utf8).write(to: destination, options: .atomic)
+        let updated = try Data(contentsOf: targetA); precondition(updated == Data("updated".utf8))
+        let linkInfo = try FileManager.default.attributesOfItem(atPath: link.path)
+        precondition(linkInfo[.type] as? FileAttributeType == .typeSymbolicLink)
+        try FileManager.default.removeItem(at: link); try FileManager.default.createSymbolicLink(at: link, withDestinationURL: targetB)
+        do { _ = try FileSaveSafety.destination(for: link, expected: destination); fatalError("Retargeted link was accepted") } catch FileSaveSafety.SaveError.targetChanged {}
+        let untouched = try Data(contentsOf: targetB); precondition(untouched == original)
         print("External file change checks passed")
     }
 }
