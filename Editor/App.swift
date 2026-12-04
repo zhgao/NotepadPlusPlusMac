@@ -18,7 +18,7 @@ final class LineRuler: NSRulerView {
         NSColor(calibratedWhite: 0.95, alpha: 1).setFill(); rect.fill()
         guard let editor, let layout = editor.layoutManager, let container = editor.textContainer else { return }
         let text = editor.string as NSString
-        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular), .foregroundColor: NSColor.darkGray]
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: max(9, (editor.font?.pointSize ?? 13) - 2), weight: .regular), .foregroundColor: NSColor.darkGray]
         var index = 0, line = 1
         let offset = editor.textContainerOrigin.y - (scrollView?.contentView.bounds.origin.y ?? 0)
         while index < text.length {
@@ -60,6 +60,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     let status = NSTextField(labelWithString: "")
     var wrapsLines = false
     var sqlHighlightEnabled = true
+    var editorFontSize: CGFloat = 13
     private var searchPanel: SearchPanel?
     private var filesSearchPanel: FilesSearchPanel?
     private var highlightGeneration = 0
@@ -214,6 +215,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "删除行", action: #selector(deleteLines(_:)), keyEquivalent: "K")
         let view = NSMenuItem(); bar.addItem(view); let vm = NSMenu(title: "视图"); view.submenu = vm
         vm.addItem(withTitle: "自动换行", action: #selector(toggleWrap(_:)), keyEquivalent: "")
+        vm.addItem(withTitle: "放大字体", action: #selector(zoomIn(_:)), keyEquivalent: "+")
+        vm.addItem(withTitle: "缩小字体", action: #selector(zoomOut(_:)), keyEquivalent: "-")
+        vm.addItem(withTitle: "恢复默认字号", action: #selector(resetZoom(_:)), keyEquivalent: "0")
         let sql = NSMenuItem(); bar.addItem(sql); let sm = NSMenu(title: "SQL"); sql.submenu = sm
         sm.addItem(withTitle: "列值关联高亮", action: #selector(toggleSQLHighlight(_:)), keyEquivalent: "")
         sm.addItem(withTitle: "高亮光标所在列或值", action: #selector(highlightAtCaret(_:)), keyEquivalent: "")
@@ -325,6 +329,23 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         scroll.verticalRulerView?.needsDisplay = true
     }
     @objc func toggleWrap(_ sender: Any?) { wrapsLines.toggle(); for editor in editors { applyWrap(to: editor) } }
+    func setEditorFontSize(_ size: CGFloat) {
+        editorFontSize = min(40, max(8, size))
+        for (index, editor) in editors.enumerated() {
+            editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular)
+            if documents.indices.contains(index) { updateRuler(editor: editor, document: documents[index]) }
+        }
+    }
+    func updateRuler(editor: NSTextView, document: Document) {
+        guard let ruler = editor.enclosingScrollView?.verticalRulerView else { return }
+        let digits = String(document.metrics?.starts.count ?? 1).count
+        let font = NSFont.monospacedSystemFont(ofSize: max(9, (editor.font?.pointSize ?? 13) - 2), weight: .regular)
+        let width = (String(repeating: "9", count: digits) as NSString).size(withAttributes: [.font: font]).width + 14
+        ruler.ruleThickness = max(48, ceil(width)); ruler.needsDisplay = true
+    }
+    @objc func zoomIn(_ sender: Any?) { setEditorFontSize(editorFontSize + 1) }
+    @objc func zoomOut(_ sender: Any?) { setEditorFontSize(editorFontSize - 1) }
+    @objc func resetZoom(_ sender: Any?) { setEditorFontSize(13) }
     @objc func duplicateLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.duplicate(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func deleteLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.delete(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func goToLine(_ sender: Any?) {
@@ -351,7 +372,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.autoresizingMask = [.width, .height]
         let editor = SQLTextView(frame: scroll.bounds); editor.isRichText = false; editor.isAutomaticQuoteSubstitutionEnabled = false; editor.isAutomaticDashSubstitutionEnabled = false; editor.isAutomaticTextReplacementEnabled = false
         editor.onDoubleClick = { [weak self, weak editor] in guard let self, let editor else { return }; self.highlightSQL(editor, allowValue: true) }
-        editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular); editor.isVerticallyResizable = true; editor.isHorizontallyResizable = true; editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); editor.textContainer?.widthTracksTextView = false
+        editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular); editor.isVerticallyResizable = true; editor.isHorizontallyResizable = true; editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); editor.textContainer?.widthTracksTextView = false
         editor.allowsUndo = true; editor.usesFindBar = true; editor.delegate = self; scroll.documentView = editor; editors.append(editor)
         scroll.verticalRulerView = LineRuler(scrollView: scroll, editor: editor); scroll.hasVerticalRuler = true; scroll.rulersVisible = true
         if wrapsLines { applyWrap(to: editor) }
@@ -416,6 +437,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             DispatchQueue.main.async { [weak self, weak editor, weak document] in
                 guard let self, let editor, let document, document.metricsGeneration == generation else { return }
                 document.metrics = index
+                self.updateRuler(editor: editor, document: document)
                 if self.editors.indices.contains(self.current), self.editors[self.current] === editor { self.updateStatus() }
             }
         }
