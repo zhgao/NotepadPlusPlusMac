@@ -16,6 +16,7 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
     private var hits: [FileSearchHit] = []
     private var cancellation: SearchCancellation?
     private var generation = 0
+    var openDocuments: () -> [URL: String] = { [:] }
     var onOpen: (FileSearchHit) -> Void
 
     init(onOpen: @escaping (FileSearchHit) -> Void) {
@@ -58,8 +59,9 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
         do { _ = try SearchEngine.expression(term, options: options) } catch { message.stringValue = "查找失败：\(error.localizedDescription)"; return }
         cancellation?.cancel(); let token = SearchCancellation(); cancellation = token; generation += 1; let run = generation
         hits = []; table.reloadData(); message.stringValue = "正在搜索…"
+        let buffers = openDocuments()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try FilesSearch.search(directory: directory, query: term, options: options, recursive: includeSubfolders, cancellation: token, fileFilter: patterns, includeHiddenFolders: includeHiddenFolders) }
+            let result = Result { try FilesSearch.search(directory: directory, query: term, options: options, recursive: includeSubfolders, cancellation: token, fileFilter: patterns, includeHiddenFolders: includeHiddenFolders, openDocuments: buffers) }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == run else { return }
                 switch result {

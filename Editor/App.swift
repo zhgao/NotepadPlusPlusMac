@@ -218,7 +218,18 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         searchPanel?.show()
     }
     @objc func showFilesSearch(_ sender: Any?) {
-        if filesSearchPanel == nil { filesSearchPanel = FilesSearchPanel { [weak self] hit in self?.openSearchHit(hit) } }
+        if filesSearchPanel == nil {
+            let panel = FilesSearchPanel { [weak self] hit in self?.openSearchHit(hit) }
+            panel.openDocuments = { [weak self] in
+                guard let self else { return [:] }
+                var buffers: [URL: String] = [:]
+                for (document, editor) in zip(self.documents, self.editors) {
+                    if let url = document.diskTargetURL { buffers[url] = editor.string }
+                }
+                return buffers
+            }
+            filesSearchPanel = panel
+        }
         filesSearchPanel?.show()
     }
     func openSearchHit(_ hit: FileSearchHit) {
@@ -227,7 +238,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard let index = documents.firstIndex(where: { $0.diskTargetURL == canonical }) else { return }
         let editor = editors[index]
         guard FilesSearch.canNavigate(hit, in: editor.string) else {
-            let alert = NSAlert(); alert.messageText = "文件内容已改变"; alert.informativeText = "搜索结果可能已过期；请保存需要保留的修改后重新搜索。"; alert.runModal(); return
+            let alert = NSAlert(); alert.messageText = "文件内容已改变"; alert.informativeText = "搜索结果可能已过期；请重新搜索以更新结果。"; alert.runModal(); return
         }
         tabs.selectTabViewItem(at: index); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(editor)
         editor.setSelectedRange(hit.range); editor.scrollRangeToVisible(hit.range)

@@ -27,7 +27,7 @@ enum FilesSearch {
         let length = (text as NSString).length
         return hit.range.location != NSNotFound && hit.range.location <= length && hit.range.length <= length - hit.range.location && digest(text) == hit.digest
     }
-    static func search(directory: URL, query: String, options: SearchOptions, recursive: Bool, cancellation: SearchCancellation, fileFilter: String = "*", includeHiddenFolders: Bool = false, maxFileBytes: Int = 5_000_000, maxHits: Int = 10_000) throws -> FileSearchReport {
+    static func search(directory: URL, query: String, options: SearchOptions, recursive: Bool, cancellation: SearchCancellation, fileFilter: String = "*", includeHiddenFolders: Bool = false, openDocuments: [URL: String] = [:], maxFileBytes: Int = 5_000_000, maxHits: Int = 10_000) throws -> FileSearchReport {
         let regex = try SearchEngine.expression(query, options: options)
         let filter = try FileNameFilter(fileFilter)
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey, .isHiddenKey, .fileSizeKey]
@@ -49,8 +49,16 @@ enum FilesSearch {
                 if info.isHidden == true || url.lastPathComponent.hasPrefix(".") { continue }
                 if info.isRegularFile == true && !filter.matches(url.lastPathComponent) { report.filtered += 1; continue }
                 guard info.isRegularFile == true, let size = info.fileSize, size <= maxFileBytes else { report.skipped += 1; continue }
-                let data = try Data(contentsOf: url)
-                guard data.count <= maxFileBytes, let (text, _) = TextFileCodec.decode(data), !text.utf16.contains(0) else { report.skipped += 1; continue }
+                let text: String
+                if !openDocuments.isEmpty, let buffer = openDocuments[url.standardizedFileURL.resolvingSymlinksInPath()] {
+                    guard buffer.utf8.count <= maxFileBytes else { report.skipped += 1; continue }
+                    text = buffer
+                } else {
+                    let data = try Data(contentsOf: url)
+                    guard data.count <= maxFileBytes, let decoded = TextFileCodec.decode(data) else { report.skipped += 1; continue }
+                    text = decoded.0
+                }
+                guard !text.utf16.contains(0) else { report.skipped += 1; continue }
                 report.scanned += 1
                 let ns = text as NSString
                 var metrics: TextMetrics?, fingerprint: Data?
