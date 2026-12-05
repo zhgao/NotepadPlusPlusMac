@@ -1,10 +1,13 @@
 import Foundation
 
 struct FileNameFilter {
-    private let expressions: [NSRegularExpression]
+    private var included: [NSRegularExpression] = []
+    private var excluded: [NSRegularExpression] = []
     init(_ specification: String) throws {
         let patterns = specification.split(separator: ";").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        expressions = try (patterns.isEmpty ? ["*"] : patterns).map { original in
+        for rule in patterns {
+            let excludes = rule.hasPrefix("!") && rule.count > 1
+            let original = excludes ? String(rule.dropFirst()) : rule
             // Windows-style *.* means all names, including names without a dot.
             let pattern = original == "*.*" ? "*" : original
             var regex = "\\A", previousStar = false
@@ -13,11 +16,15 @@ struct FileNameFilter {
                 else if char == "?" { regex += "."; previousStar = false }
                 else { regex += NSRegularExpression.escapedPattern(for: String(char)); previousStar = false }
             }
-            return try NSRegularExpression(pattern: regex + "\\z", options: [.caseInsensitive, .dotMatchesLineSeparators])
+            let expression = try NSRegularExpression(pattern: regex + "\\z", options: [.caseInsensitive, .dotMatchesLineSeparators])
+            if excludes { excluded.append(expression) } else { included.append(expression) }
         }
     }
     func matches(_ name: String) -> Bool {
         let range = NSRange(location: 0, length: (name as NSString).length)
-        return expressions.contains { $0.firstMatch(in: name, range: range) != nil }
+        func matchesName(_ expression: NSRegularExpression) -> Bool {
+            expression.firstMatch(in: name, range: range) != nil
+        }
+        return (included.isEmpty || included.contains(where: matchesName)) && !excluded.contains(where: matchesName)
     }
 }
