@@ -34,6 +34,13 @@ import Foundation
         precondition(literalBrackets.matches("file1.[txt]") && !literalBrackets.matches("file1.txt"))
         let limited = try FilesSearch.search(directory: root, query: "cat", options: opts, recursive: true, cancellation: cancel, maxHits: 1)
         precondition(limited.hits.count == 1 && limited.truncated)
+        for path in ["build", "sub/build", "sub/logs", "LOGfiles"] {
+            let directory = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data("target".utf8).write(to: directory.appendingPathComponent("sample.sql"))
+        }
+        let directories = try FilesSearch.search(directory: root, query: "target", options: opts, recursive: true, cancellation: cancel, fileFilter: #"*.sql !\build !+\log*"#)
+        precondition(directories.hits.map { $0.url.resolvingSymlinksInPath().path } == [sub.appendingPathComponent("build/sample.sql").resolvingSymlinksInPath().path], "hits: \(directories.hits.map { $0.url.path }), expected root: \(root.path)")
         cancel.cancel(); let stopped = try FilesSearch.search(directory: root, query: "cat", options: opts, recursive: true, cancellation: cancel)
         precondition(stopped.cancelled && stopped.hits.isEmpty)
         do { _ = try FilesSearch.search(directory: root, query: "(", options: SearchOptions(regex: true), recursive: true, cancellation: SearchCancellation()); fatalError("Invalid regex accepted") } catch {}

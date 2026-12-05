@@ -38,7 +38,12 @@ enum FilesSearch {
             do {
                 let info = try url.resourceValues(forKeys: Set(keys))
                 if info.isSymbolicLink == true { if info.isDirectory == true { enumerator.skipDescendants() }; report.skipped += 1; continue }
-                if info.isDirectory == true { if !recursive { enumerator.skipDescendants() }; continue }
+                if info.isDirectory == true {
+                    if !recursive || filter.excludesFolder(url.lastPathComponent, atRoot: enumerator.level == 1) {
+                        enumerator.skipDescendants()
+                    }
+                    continue
+                }
                 if info.isRegularFile == true && !filter.matches(url.lastPathComponent) { report.filtered += 1; continue }
                 guard info.isRegularFile == true, let size = info.fileSize, size <= maxFileBytes else { report.skipped += 1; continue }
                 let data = try Data(contentsOf: url)
