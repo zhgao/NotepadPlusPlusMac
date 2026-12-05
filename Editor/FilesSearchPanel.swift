@@ -9,6 +9,7 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
     private let caseSensitive = NSButton(checkboxWithTitle: "区分大小写", target: nil, action: nil)
     private let wholeWord = NSButton(checkboxWithTitle: "全词匹配", target: nil, action: nil)
     private let recursive = NSButton(checkboxWithTitle: "包含子文件夹", target: nil, action: nil)
+    private let hiddenFolders = NSButton(checkboxWithTitle: "包含隐藏文件夹", target: nil, action: nil)
     private let message = NSTextField(labelWithString: "")
     private let table = NSTableView()
     private var directory: URL?
@@ -30,7 +31,7 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
         filter.placeholderString = "例如：*.sql;!*.generated.sql"
         let filterRow = NSStackView(views: [NSTextField(labelWithString: "文件过滤："), filter]); filterRow.orientation = .horizontal
         stack.addArrangedSubview(filterRow); recursive.state = .on
-        stack.addArrangedSubview(NSStackView(views: [regex, caseSensitive, wholeWord, recursive]))
+        stack.addArrangedSubview(NSStackView(views: [regex, caseSensitive, wholeWord, recursive, hiddenFolders]))
         stack.addArrangedSubview(NSStackView(views: [NSButton(title: "查找全部", target: self, action: #selector(search(_:))), NSButton(title: "取消搜索", target: self, action: #selector(cancel(_:)))]))
         for (name, width) in [("文件", 230.0), ("行", 55.0), ("内容", 430.0)] { let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(name)); col.title = name; col.width = width; table.addTableColumn(col) }
         table.delegate = self; table.dataSource = self; table.target = self; table.doubleAction = #selector(openSelected(_:))
@@ -52,12 +53,13 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
     @objc private func search(_ sender: Any?) {
         guard let directory else { message.stringValue = "请先选择文件夹"; return }
         let options = SearchOptions(regex: regex.state == .on, caseSensitive: caseSensitive.state == .on, wholeWord: wholeWord.state == .on)
+        let includeHiddenFolders = hiddenFolders.state == .on
         let term = query.stringValue, includeSubfolders = recursive.state == .on, patterns = filter.stringValue
         do { _ = try SearchEngine.expression(term, options: options) } catch { message.stringValue = "查找失败：\(error.localizedDescription)"; return }
         cancellation?.cancel(); let token = SearchCancellation(); cancellation = token; generation += 1; let run = generation
         hits = []; table.reloadData(); message.stringValue = "正在搜索…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try FilesSearch.search(directory: directory, query: term, options: options, recursive: includeSubfolders, cancellation: token, fileFilter: patterns) }
+            let result = Result { try FilesSearch.search(directory: directory, query: term, options: options, recursive: includeSubfolders, cancellation: token, fileFilter: patterns, includeHiddenFolders: includeHiddenFolders) }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == run else { return }
                 switch result {

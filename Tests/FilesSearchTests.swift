@@ -41,6 +41,18 @@ import Foundation
         }
         let directories = try FilesSearch.search(directory: root, query: "target", options: opts, recursive: true, cancellation: cancel, fileFilter: #"*.sql !\build !+\log*"#)
         precondition(directories.hits.map { $0.url.resolvingSymlinksInPath().path } == [sub.appendingPathComponent("build/sample.sql").resolvingSymlinksInPath().path], "hits: \(directories.hits.map { $0.url.path }), expected root: \(root.path)")
+        let hidden = sub.appendingPathComponent(".cache")
+        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: false)
+        for name in ["visible.sql", ".hidden.sql"] {
+            try Data("cacheprobe".utf8).write(to: hidden.appendingPathComponent(name))
+        }
+        func cachedMatches(recursive: Bool = true, hidden: Bool = false, filter: String = "*") throws -> [String] {
+            try FilesSearch.search(directory: root, query: "cacheprobe", options: opts, recursive: recursive, cancellation: cancel, fileFilter: filter, includeHiddenFolders: hidden).hits.map { $0.url.lastPathComponent }
+        }
+        let normal = try cachedMatches(), enabled = try cachedMatches(hidden: true)
+        let shallowHidden = try cachedMatches(recursive: false, hidden: true)
+        let skipped = try cachedMatches(hidden: true, filter: #"!+\.cache"#)
+        precondition(normal.isEmpty && enabled == ["visible.sql"] && shallowHidden.isEmpty && skipped.isEmpty)
         cancel.cancel(); let stopped = try FilesSearch.search(directory: root, query: "cat", options: opts, recursive: true, cancellation: cancel)
         precondition(stopped.cancelled && stopped.hits.isEmpty)
         do { _ = try FilesSearch.search(directory: root, query: "(", options: SearchOptions(regex: true), recursive: true, cancellation: SearchCancellation()); fatalError("Invalid regex accepted") } catch {}

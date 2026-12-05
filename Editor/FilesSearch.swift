@@ -27,12 +27,14 @@ enum FilesSearch {
         let length = (text as NSString).length
         return hit.range.location != NSNotFound && hit.range.location <= length && hit.range.length <= length - hit.range.location && digest(text) == hit.digest
     }
-    static func search(directory: URL, query: String, options: SearchOptions, recursive: Bool, cancellation: SearchCancellation, fileFilter: String = "*", maxFileBytes: Int = 5_000_000, maxHits: Int = 10_000) throws -> FileSearchReport {
+    static func search(directory: URL, query: String, options: SearchOptions, recursive: Bool, cancellation: SearchCancellation, fileFilter: String = "*", includeHiddenFolders: Bool = false, maxFileBytes: Int = 5_000_000, maxHits: Int = 10_000) throws -> FileSearchReport {
         let regex = try SearchEngine.expression(query, options: options)
         let filter = try FileNameFilter(fileFilter)
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey, .fileSizeKey]
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey, .isHiddenKey, .fileSizeKey]
         var report = FileSearchReport()
-        guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _, _ in report.skipped += 1; return true }) else { throw CocoaError(.fileReadUnknown) }
+        var enumerationOptions: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
+        if !includeHiddenFolders || !recursive { enumerationOptions.insert(.skipsHiddenFiles) }
+        guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: keys, options: enumerationOptions, errorHandler: { _, _ in report.skipped += 1; return true }) else { throw CocoaError(.fileReadUnknown) }
         for case let url as URL in enumerator {
             if cancellation.isCancelled { report.cancelled = true; break }
             do {
@@ -44,6 +46,7 @@ enum FilesSearch {
                     }
                     continue
                 }
+                if info.isHidden == true || url.lastPathComponent.hasPrefix(".") { continue }
                 if info.isRegularFile == true && !filter.matches(url.lastPathComponent) { report.filtered += 1; continue }
                 guard info.isRegularFile == true, let size = info.fileSize, size <= maxFileBytes else { report.skipped += 1; continue }
                 let data = try Data(contentsOf: url)
