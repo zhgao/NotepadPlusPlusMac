@@ -64,6 +64,7 @@ final class LineRuler: NSRulerView {
 }
 
 final class Document {
+    var lastNotifiedDiskChange: Data?
     var bookmarks = Bookmarks()
     var url: URL?
     var text = ""
@@ -112,6 +113,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     var current: Int { guard let item = tabs.selectedTabViewItem else { return 0 }; return max(0, tabs.indexOfTabViewItem(item)) }
 
+    private var externalCheckRunning = false
     private let viewPreferences: UserDefaults
 
     override convenience init() {
@@ -576,6 +578,43 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let a = NSAlert(); a.messageText = "保存对“\(documents[i].title)”的更改？"; a.addButton(withTitle: "保存"); a.addButton(withTitle: "取消"); a.addButton(withTitle: "不保存")
         switch a.runModal() { case .alertFirstButtonReturn: return save(i, forcePanel: false); case .alertThirdButtonReturn: return true; default: return false }
     }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        checkCurrentFileForChanges()
+    }
+    func checkCurrentFileForChanges() {
+        guard !externalCheckRunning, window?.isKeyWindow == true, documents.indices.contains(current) else { return }
+        let document = documents[current]
+        guard let url = document.url, let snapshot = document.diskSnapshot else { return }
+        externalCheckRunning = true
+        DispatchQueue.global(qos: .utility).async { [weak self, weak document] in
+            let result = try? FileChangeCheck.observe(url: url, original: snapshot)
+            DispatchQueue.main.async { [weak self, weak document] in
+                guard let self else { return }
+                self.externalCheckRunning = false
+                if let document, self.documents.indices.contains(self.current), self.documents[self.current] !== document {
+                    self.checkCurrentFileForChanges()
+                    return
+                }
+                guard let document, self.documents.indices.contains(self.current),
+                      self.documents[self.current] === document, document.diskSnapshot == snapshot,
+                      self.window.isKeyWindow, let result else { return }
+                if result.state == .unchanged {
+                    document.lastNotifiedDiskChange = nil
+                    return
+                }
+                guard document.lastNotifiedDiskChange != result.signature else { return }
+                document.lastNotifiedDiskChange = result.signature
+                let alert = NSAlert()
+                alert.messageText = result.state == .missing ? "文件已从磁盘移除" : "文件已被其他程序修改"
+                alert.informativeText = "“\(url.lastPathComponent)”的编辑内容仍在当前标签中。"
+                alert.addButton(withTitle: "保留当前内容")
+                if result.state == .modified { alert.addButton(withTitle: "从磁盘重新载入…") }
+                if alert.runModal() == .alertSecondButtonReturn {
+                    self.reloadDocument(nil)
+                }
+            }
+        }
+    }
     @objc func reloadDocument(_ sender: Any?) {
         guard documents.indices.contains(current), documents[current].url != nil else { return }
         let index = current
@@ -603,6 +642,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.undoManager?.removeAllActions()
         document.text = text
         document.diskSnapshot = data
+        document.lastNotifiedDiskChange = nil
         document.diskTargetURL = target
         document.bookmarks.positions.removeAll()
         document.dirty = false
@@ -751,7 +791,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         refresh(); scheduleRecovery(); return unassociated
     }
     func textViewDidChangeSelection(_ notification: Notification) { if let editor = notification.object as? NSTextView { highlightSQL(editor, allowValue: false) }; updateStatus() }
-    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) { for editor in editors { clearSQLHighlight(editor) }; updateStatus() }
+    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) { for editor in editors { clearSQLHighlight(editor) }; updateStatus(); checkCurrentFileForChanges() }
     func refresh() { for i in documents.indices { tabs.tabViewItem(at: i).label = documents[i].title }; updateStatus() }
     func updateStatus() {
         guard documents.indices.contains(current), editors.indices.contains(current) else { return }
