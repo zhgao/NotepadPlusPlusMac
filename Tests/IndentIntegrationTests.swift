@@ -52,6 +52,14 @@ import AppKit
         _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
         editor.undoManager?.undo(); precondition(delegate.documents[0].bookmarks.lines == [2, 3])
         delegate.clearBookmarks(nil); precondition(delegate.documents[0].bookmarks.lines.isEmpty)
-        print("Multiline indent AppKit tests passed")
+        editor.string = "  SELECT 1;\r\nnext"
+        editor.setSelectedRange(NSRange(location: 11, length: 0))
+        editor.undoManager?.removeAllActions()
+        editor.insertNewline(nil)
+        precondition(editor.string == "  SELECT 1;\r\n  \r\nnext")
+        _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        editor.undoManager?.undo()
+        precondition(editor.string == "  SELECT 1;\r\nnext")
+        print("Multiline indent and automatic newline AppKit tests passed")
     }
 }
