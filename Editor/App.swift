@@ -302,6 +302,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "切换书签", action: #selector(toggleBookmark(_:)), keyEquivalent: "")
         em.addItem(withTitle: "下一个书签", action: #selector(nextBookmark(_:)), keyEquivalent: "")
         em.addItem(withTitle: "上一个书签", action: #selector(previousBookmark(_:)), keyEquivalent: "")
+        em.addItem(withTitle: "复制书签行", action: #selector(copyBookmarkedLines(_:)), keyEquivalent: "")
+        em.addItem(withTitle: "反转书签", action: #selector(invertBookmarks(_:)), keyEquivalent: "")
         em.addItem(withTitle: "清除所有书签", action: #selector(clearBookmarks(_:)), keyEquivalent: "")
         em.addItem(withTitle: "增加缩进", action: #selector(indentLines(_:)), keyEquivalent: "]")
         em.addItem(withTitle: "减少缩进", action: #selector(unindentLines(_:)), keyEquivalent: "[")
@@ -367,6 +369,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         viewPreferences.set(autoIndentEnabled, forKey: "editorAutoIndent")
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(copyBookmarkedLines(_:)) {
+            return documents.indices.contains(current) && !documents[current].bookmarks.lines.isEmpty
+        }
         if menuItem.action == #selector(uppercaseSelection(_:)) || menuItem.action == #selector(lowercaseSelection(_:)) {
             return editors.indices.contains(current) && editors[current].selectedRange().length > 0
         }
@@ -499,6 +504,17 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     @objc func joinLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.join(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func toggleBookmark(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; let line = TextMetrics(editor.string).lineNumber(at: editor.selectedRange().location) - 1; documents[current].bookmarks.toggle(line); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true }
+    @objc func copyBookmarkedLines(_ sender: Any?) {
+        guard editors.indices.contains(current), !documents[current].bookmarks.lines.isEmpty else { return }
+        let value = documents[current].bookmarks.copiedLines(in: editors[current].string)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+    }
+    @objc func invertBookmarks(_ sender: Any?) {
+        guard editors.indices.contains(current) else { return }
+        documents[current].bookmarks.invert(in: editors[current].string)
+        editors[current].enclosingScrollView?.verticalRulerView?.needsDisplay = true
+    }
     @objc func clearBookmarks(_ sender: Any?) { guard editors.indices.contains(current) else { return }; documents[current].bookmarks.positions.removeAll(); editors[current].enclosingScrollView?.verticalRulerView?.needsDisplay = true }
     @objc func nextBookmark(_ sender: Any?) { navigateBookmark(backwards: false) }
     @objc func previousBookmark(_ sender: Any?) { navigateBookmark(backwards: true) }

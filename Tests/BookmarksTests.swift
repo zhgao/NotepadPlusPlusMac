@@ -11,6 +11,19 @@ import Foundation
         precondition(marks.lines == [1, 3])
         marks.apply(old: "a\nb\nc\nd", range: NSRange(location: 0, length: 6), replacement: "  a\n  b\n  c\n")
         precondition(marks.lines == [1, 3])
+        var selected = Bookmarks()
+        selected.toggle(0); selected.toggle(2)
+        let mixed = "一\r\ntwo\n三"
+        precondition(selected.copiedLines(in: mixed) == "一\r\n三")
+        selected.invert(in: mixed)
+        precondition(selected.lines == [1] && selected.copiedLines(in: mixed) == "two\n")
+        selected.invert(in: mixed)
+        precondition(selected.lines == [0, 2])
+        selected.invert(in: "")
+        precondition(selected.lines.isEmpty)
+        selected.invert(in: "a\r")
+        precondition(selected.lines == [0, 1])
+        precondition(selected.copiedLines(in: "a\r") == "a\r")
         var samples = [""]
         for _ in 0..<4 { samples += samples.flatMap { prefix in ["a", "\r", "\n"].map { prefix + $0 } } }
         for sample in Set(samples) {

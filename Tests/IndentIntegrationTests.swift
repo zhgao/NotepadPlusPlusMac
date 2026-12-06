@@ -70,6 +70,14 @@ import AppKit
         _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
         editor.undoManager?.undo()
         precondition(editor.string == "head straße中文😀 tail")
-        print("Indentation, newline and Unicode case conversion AppKit tests passed")
+        delegate.clearBookmarks(nil)
+        let priorText = editor.string, priorSelection = editor.selectedRange()
+        let priorDirty = delegate.documents[0].dirty
+        delegate.invertBookmarks(nil)
+        precondition(delegate.documents[0].bookmarks.lines == [0])
+        precondition(editor.string == priorText && editor.selectedRange() == priorSelection && delegate.documents[0].dirty == priorDirty)
+        delegate.invertBookmarks(nil)
+        precondition(delegate.documents[0].bookmarks.lines.isEmpty)
+        print("Indentation, case conversion and bookmark operations AppKit tests passed")
     }
 }

@@ -8,6 +8,23 @@ struct Bookmarks {
         let matches = positions.filter { $0.value == line }.map(\.key)
         if matches.isEmpty { positions[UUID()] = line } else { for id in matches { positions.removeValue(forKey: id) } }
     }
+    func copiedLines(in string: String) -> String {
+        let text = string as NSString
+        let starts = TextMetrics(string).starts
+        return lines.sorted().compactMap { line -> String? in
+            guard starts.indices.contains(line) else { return nil }
+            let end = line + 1 < starts.count ? starts[line + 1] : text.length
+            return text.substring(with: NSRange(location: starts[line], length: end - starts[line]))
+        }.joined()
+    }
+    mutating func invert(in string: String) {
+        let marked = lines
+        var inverted: [UUID: Int] = [:]
+        for line in TextMetrics(string).starts.indices where !marked.contains(line) {
+            inverted[UUID()] = line
+        }
+        positions = inverted
+    }
     func next(after line: Int, backwards: Bool) -> Int? {
         guard !lines.isEmpty else { return nil }
         let sorted = lines.sorted()
