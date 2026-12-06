@@ -81,7 +81,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         let generation = acrossGeneration
         message.stringValue = "正在搜索所有打开文档…"
         acrossWorker.submit(after: 0) { [weak self] in
-            let result = Result { try texts.map { try SearchEngine.matches($0, query: queryText, options: searchOptions, cancellation: cancellation).map(\.range) } }
+            let result = Result { try OpenDocumentSearch.scan(texts, query: queryText, options: searchOptions, current: current, selection: selection, backwards: backwards, lastZero: previousZero, cancellation: cancellation) }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.acrossGeneration == generation else { return }
                 let currentEditors = self.allEditors()
@@ -97,7 +97,8 @@ final class SearchPanel: NSObject, NSWindowDelegate {
                 }
                 switch result {
                 case .failure(let error): self.report(error)
-                case .success(let matches):
+                case .success(let scan):
+                    let matches = scan.matches
                     guard let hit = OpenDocumentSearch.next(matches, current: current, selection: selection, backwards: backwards, lastZero: previousZero) else {
                         self.message.stringValue = "所有打开文档中没有匹配项"
                         return
@@ -109,7 +110,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
                     self.lastZero = hit.range.length == 0 ? hit.range : nil
                     self.lastEditor = target
                     self.lastQuery = queryText
-                    self.message.stringValue = "共 \(matches.reduce(0) { $0 + $1.count }) 处匹配，位于第 \(hit.document + 1) 个标签"
+                    self.message.stringValue = "共 \(scan.total) 处匹配，位于第 \(hit.document + 1) 个标签"
                 }
             }
         }
