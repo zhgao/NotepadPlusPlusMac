@@ -249,6 +249,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         appMenu.addItem(withTitle: "退出 Notepad++Mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = NSMenuItem(); bar.addItem(file); let menu = NSMenu(title: "文件"); file.submenu = menu
         for (title, action, key) in [("新建", #selector(newDocument(_:)), "n"), ("打开…", #selector(openDocument(_:)), "o"), ("保存", #selector(saveDocument(_:)), "s"), ("全部保存", #selector(saveAll(_:)), ""), ("另存为…", #selector(saveAs(_:)), "S"), ("关闭标签", #selector(closeTab(_:)), "w")] { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        menu.addItem(withTitle: "关闭其他标签", action: #selector(closeOtherTabs(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "关闭全部标签", action: #selector(closeAllTabs(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "恢复未保存的备份…", action: #selector(restoreBackup(_:)), keyEquivalent: "")
         let edit = NSMenuItem(); bar.addItem(edit); let em = NSMenu(title: "编辑"); edit.submenu = em
         em.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
@@ -272,6 +274,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             let item = NSMenuItem(title: title, action: action, keyEquivalent: String(UnicodeScalar(key)!)); item.keyEquivalentModifierMask = [.command, .option]; em.addItem(item)
         }
         let view = NSMenuItem(); bar.addItem(view); let vm = NSMenu(title: "视图"); view.submenu = vm
+        vm.addItem(withTitle: "下一个标签", action: #selector(nextTab(_:)), keyEquivalent: "}")
+        vm.addItem(withTitle: "上一个标签", action: #selector(previousTab(_:)), keyEquivalent: "{")
         vm.addItem(withTitle: "自动换行", action: #selector(toggleWrap(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "放大字体", action: #selector(zoomIn(_:)), keyEquivalent: "+")
         vm.addItem(withTitle: "缩小字体", action: #selector(zoomOut(_:)), keyEquivalent: "-")
@@ -543,7 +547,42 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let a = NSAlert(); a.messageText = "保存对“\(documents[i].title)”的更改？"; a.addButton(withTitle: "保存"); a.addButton(withTitle: "取消"); a.addButton(withTitle: "不保存")
         switch a.runModal() { case .alertFirstButtonReturn: return save(i, forcePanel: false); case .alertThirdButtonReturn: return true; default: return false }
     }
-    @objc func closeTab(_ sender: Any?) { let i = current; guard confirm(i) else { return }; tabs.removeTabViewItem(tabs.tabViewItem(at: i)); documents.remove(at: i); editors.remove(at: i); if documents.isEmpty { newDocument(nil) }; refresh(); scheduleRecovery() }
+    @objc func nextTab(_ sender: Any?) { selectAdjacentTab(offset: 1) }
+    @objc func previousTab(_ sender: Any?) { selectAdjacentTab(offset: -1) }
+    func selectAdjacentTab(offset: Int) {
+        guard !documents.isEmpty else { return }
+        let index = (current + offset + documents.count) % documents.count
+        tabs.selectTabViewItem(at: index)
+        window.makeFirstResponder(editors[index])
+    }
+    @objc func closeTab(_ sender: Any?) {
+        closeDocuments([current], confirming: confirm)
+    }
+    @objc func closeOtherTabs(_ sender: Any?) {
+        closeDocuments(documents.indices.filter { $0 != current }, confirming: confirm)
+    }
+    @objc func closeAllTabs(_ sender: Any?) {
+        closeDocuments(Array(documents.indices), confirming: confirm)
+    }
+    func closeDocuments(_ indices: [Int], confirming confirmClose: (Int) -> Bool) {
+        let targets = Set(indices).filter { documents.indices.contains($0) }.sorted()
+        for index in targets {
+            if documents[index].dirty {
+                tabs.selectTabViewItem(at: index)
+                window.makeFirstResponder(editors[index])
+            }
+            guard confirmClose(index) else { return }
+        }
+        for index in targets.reversed() {
+            tabs.removeTabViewItem(tabs.tabViewItem(at: index))
+            documents.remove(at: index)
+            editors.remove(at: index)
+        }
+        if documents.isEmpty { newDocument(nil) }
+        if editors.indices.contains(current) { window.makeFirstResponder(editors[current]) }
+        refresh()
+        scheduleRecovery()
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { for i in documents.indices where !confirm(i) { return .terminateCancel }; saveSession(); recoveryTimer?.invalidate(); if recoveryDiscoveryEnabled { persistRecovery(documents: [], synchronous: true) }; return .terminateNow }
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
     func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); scheduleSyntax(editor: editor, document: documents[i]); scheduleMetrics(editor: editor, document: documents[i]); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh(); scheduleRecovery() }

@@ -33,3 +33,5 @@ UTF-8 BOM 和 UTF-16 的字节序会在保存时保留；文件在外部被修�
 SQL 列值关联高亮参考 [SQL Column Highlighter](https://github.com/zhgao/npp-sql-column-highlighter)：在 INSERT 语句中单击列名高亮每行对应值，双击值反查列名；可在 SQL 菜单关闭。关联解析支持 PostgreSQL 的 `$tag$...$tag$` 字符串及 CR-only 注释换行；它不是通用 SQL 语法着色，也不覆盖全部方言。
 
 构建应用包：`bash scripts/package.sh`，生成 `dist/Notepad++Mac.app`。项目独立实现，参考 [Notepad++ 官方项目](https://github.com/notepad-plus-plus/notepad-plus-plus) 的基础编辑功能，并未包含其源码。
+
+“视图”菜单提供前后标签切换（⌘⇧] / ⌘⇧[），到末尾时循环。“文件”菜单支持关闭其他标签和关闭全部标签，未保存文档会先逐一确认，取消后保留全部标签。
