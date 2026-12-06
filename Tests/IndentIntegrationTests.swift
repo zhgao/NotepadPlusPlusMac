@@ -60,6 +60,16 @@ import AppKit
         _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
         editor.undoManager?.undo()
         precondition(editor.string == "  SELECT 1;\r\nnext")
-        print("Multiline indent and automatic newline AppKit tests passed")
+        editor.string = "head straße中文😀 tail"
+        let selectedCase = (editor.string as NSString).range(of: "straße中文😀")
+        editor.setSelectedRange(selectedCase)
+        editor.undoManager?.removeAllActions()
+        delegate.uppercaseSelection(nil)
+        precondition(editor.string == "head STRASSE中文😀 tail")
+        precondition((editor.string as NSString).substring(with: editor.selectedRange()) == "STRASSE中文😀")
+        _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        editor.undoManager?.undo()
+        precondition(editor.string == "head straße中文😀 tail")
+        print("Indentation, newline and Unicode case conversion AppKit tests passed")
     }
 }

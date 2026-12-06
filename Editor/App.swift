@@ -296,6 +296,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "跳转到行…", action: #selector(goToLine(_:)), keyEquivalent: "l")
         em.addItem(withTitle: "复制行", action: #selector(duplicateLines(_:)), keyEquivalent: "d")
         em.addItem(withTitle: "删除行", action: #selector(deleteLines(_:)), keyEquivalent: "K")
+        em.addItem(withTitle: "选中内容转大写", action: #selector(uppercaseSelection(_:)), keyEquivalent: "")
+        em.addItem(withTitle: "选中内容转小写", action: #selector(lowercaseSelection(_:)), keyEquivalent: "")
         em.addItem(withTitle: "合并选中行", action: #selector(joinLines(_:)), keyEquivalent: "j")
         em.addItem(withTitle: "切换书签", action: #selector(toggleBookmark(_:)), keyEquivalent: "")
         em.addItem(withTitle: "下一个书签", action: #selector(nextBookmark(_:)), keyEquivalent: "")
@@ -365,6 +367,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         viewPreferences.set(autoIndentEnabled, forKey: "editorAutoIndent")
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(uppercaseSelection(_:)) || menuItem.action == #selector(lowercaseSelection(_:)) {
+            return editors.indices.contains(current) && editors[current].selectedRange().length > 0
+        }
         if menuItem.action == #selector(toggleAutoIndent(_:)) { menuItem.state = autoIndentEnabled ? .on : .off }
         if menuItem.action == #selector(reloadDocument(_:)) {
             return documents.indices.contains(current) && documents[current].url != nil
@@ -485,6 +490,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func resetZoom(_ sender: Any?) { setEditorFontSize(13) }
     @objc func duplicateLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.duplicate(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func deleteLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.delete(editor.string, selection: editor.selectedRange()), to: editor) }
+    @objc func uppercaseSelection(_ sender: Any?) { changeSelectedCase(uppercase: true) }
+    @objc func lowercaseSelection(_ sender: Any?) { changeSelectedCase(uppercase: false) }
+    func changeSelectedCase(uppercase: Bool) {
+        guard editors.indices.contains(current) else { return }
+        let editor = editors[current]
+        LineEditor.apply(LineOperations.changeCase(editor.string, selection: editor.selectedRange(), uppercase: uppercase), to: editor)
+    }
     @objc func joinLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.join(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func toggleBookmark(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; let line = TextMetrics(editor.string).lineNumber(at: editor.selectedRange().location) - 1; documents[current].bookmarks.toggle(line); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true }
     @objc func clearBookmarks(_ sender: Any?) { guard editors.indices.contains(current) else { return }; documents[current].bookmarks.positions.removeAll(); editors[current].enclosingScrollView?.verticalRulerView?.needsDisplay = true }

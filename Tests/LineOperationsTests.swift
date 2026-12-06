@@ -8,6 +8,11 @@ import Foundation
             precondition(NSMaxRange(edit.selection) <= (result as NSString).length)
             return (result, edit.selection)
         }
+        let upper = apply("straße", LineOperations.changeCase("straße", selection: NSRange(location: 0, length: 6), uppercase: true))
+        precondition(upper.0 == "STRASSE" && upper.1.length == 7)
+        let lower = apply("ABC中文😀", LineOperations.changeCase("ABC中文😀", selection: NSRange(location: 0, length: 7), uppercase: false))
+        precondition(lower.0 == "abc中文😀")
+        precondition(LineOperations.changeCase("x", selection: NSRange(location: 0, length: 0), uppercase: true) == nil)
         let text = "一\r\ntwo\r\nthree"
         let a = apply(text, LineOperations.duplicate(text, selection: NSRange(location: 3, length: 0)))
         precondition(a.0 == "一\r\ntwo\r\ntwo\r\nthree" && a.1.location == 8)

@@ -3,6 +3,15 @@ import Foundation
 enum LineOperations {
     struct Edit { let range: NSRange; let replacement: String; let selection: NSRange }
 
+    static func changeCase(_ string: String, selection: NSRange, uppercase: Bool) -> Edit? {
+        let text = string as NSString
+        guard selection.location != NSNotFound, selection.location >= 0, selection.length > 0,
+              selection.location <= text.length, selection.length <= text.length - selection.location else { return nil }
+        let original = text.substring(with: selection)
+        let replacement = uppercase ? original.uppercased() : original.lowercased()
+        guard original != replacement else { return nil }
+        return Edit(range: selection, replacement: replacement, selection: NSRange(location: selection.location, length: (replacement as NSString).length))
+    }
     private static func lineRange(_ text: NSString, selection: NSRange) -> NSRange? {
         guard selection.location != NSNotFound, selection.location <= text.length, selection.length <= text.length - selection.location else { return nil }
         let first = text.lineRange(for: NSRange(location: selection.location, length: 0))
