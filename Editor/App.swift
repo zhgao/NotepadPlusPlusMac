@@ -267,6 +267,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         appMenu.addItem(withTitle: "退出 Notepad++Mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = NSMenuItem(); bar.addItem(file); let menu = NSMenu(title: "文件"); file.submenu = menu
         for (title, action, key) in [("新建", #selector(newDocument(_:)), "n"), ("打开…", #selector(openDocument(_:)), "o"), ("保存", #selector(saveDocument(_:)), "s"), ("全部保存", #selector(saveAll(_:)), ""), ("另存为…", #selector(saveAs(_:)), "S"), ("关闭标签", #selector(closeTab(_:)), "w")] { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        menu.addItem(withTitle: "从磁盘重新载入", action: #selector(reloadDocument(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "打印…", action: #selector(printDocument(_:)), keyEquivalent: "p")
         menu.addItem(withTitle: "关闭其他标签", action: #selector(closeOtherTabs(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "关闭全部标签", action: #selector(closeAllTabs(_:)), keyEquivalent: "")
@@ -346,6 +347,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.textStorage?.replaceCharacters(in: range, with: converted); editor.didChangeText()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(reloadDocument(_:)) {
+            return documents.indices.contains(current) && documents[current].url != nil
+        }
         if menuItem.action == #selector(moveTabLeft(_:)) { return current > 0 }
         if menuItem.action == #selector(moveTabRight(_:)) { return current + 1 < documents.count }
         if menuItem.action == #selector(toggleWrap(_:)) { menuItem.state = wrapsLines ? .on : .off }
@@ -571,6 +575,43 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard documents[i].dirty else { return true }
         let a = NSAlert(); a.messageText = "保存对“\(documents[i].title)”的更改？"; a.addButton(withTitle: "保存"); a.addButton(withTitle: "取消"); a.addButton(withTitle: "不保存")
         switch a.runModal() { case .alertFirstButtonReturn: return save(i, forcePanel: false); case .alertThirdButtonReturn: return true; default: return false }
+    }
+    @objc func reloadDocument(_ sender: Any?) {
+        guard documents.indices.contains(current), documents[current].url != nil else { return }
+        let index = current
+        guard confirm(index) else { return }
+        do {
+            try reloadFromDisk(index)
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+    func reloadFromDisk(_ index: Int) throws {
+        guard documents.indices.contains(index), let url = documents[index].url else { return }
+        let document = documents[index]
+        let target = url.standardizedFileURL.resolvingSymlinksInPath()
+        let data = try Data(contentsOf: target)
+        guard let text = TextFileCodec.decode(data, as: document.format) else {
+            throw NSError(domain: "NoteMac", code: 6, userInfo: [NSLocalizedDescriptionKey: "无法使用当前编码读取磁盘文件，请使用编码菜单选择其他编码。"])
+        }
+        let editor = editors[index]
+        let ns = text as NSString
+        let cursor = min(editor.selectedRange().location, ns.length)
+        let safeCursor = cursor < ns.length ? ns.rangeOfComposedCharacterSequence(at: cursor).location : cursor
+        editor.string = text
+        editor.setSelectedRange(NSRange(location: safeCursor, length: 0))
+        editor.undoManager?.removeAllActions()
+        document.text = text
+        document.diskSnapshot = data
+        document.diskTargetURL = target
+        document.bookmarks.positions.removeAll()
+        document.dirty = false
+        applyIndentationStyle(to: editor)
+        clearSQLHighlight(editor)
+        scheduleSyntax(editor: editor, document: document)
+        scheduleMetrics(editor: editor, document: document)
+        refresh()
+        scheduleRecovery()
     }
     @objc func printDocument(_ sender: Any?) {
         guard editors.indices.contains(current) else { return }
