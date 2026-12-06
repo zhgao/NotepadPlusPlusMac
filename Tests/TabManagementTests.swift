@@ -14,6 +14,20 @@ import AppKit
         precondition(app.current == 2)
         app.editors[0].string = "unsaved"
         first.dirty = true
+        let originalEditor = app.editors[0]
+        originalEditor.setSelectedRange(NSRange(location: 3, length: 0))
+        first.bookmarks.toggle(0)
+        first.url = URL(fileURLWithPath: "/tmp/tab-order-test.sql")
+        app.tabs.selectTabViewItem(at: 0)
+        app.moveTabLeft(nil)
+        precondition(app.documents[0] === first)
+        app.moveTabRight(nil)
+        precondition(app.current == 1 && app.documents[1] === first && app.editors[1] === originalEditor)
+        precondition(originalEditor.string == "unsaved" && originalEditor.selectedRange().location == 3)
+        precondition(first.dirty && first.bookmarks.lines == [0] && first.url?.lastPathComponent == "tab-order-test.sql")
+        precondition((app.tabs.tabViewItem(at: 1).identifier as? Document) === first)
+        app.moveTabLeft(nil)
+        precondition(app.documents[0] === first && app.documents[1] === middle && app.documents[2] === last)
         var checked: [Int] = []
         app.closeDocuments([0, 1, 2]) { index in
             checked.append(index)

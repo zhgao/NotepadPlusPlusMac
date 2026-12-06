@@ -276,6 +276,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let view = NSMenuItem(); bar.addItem(view); let vm = NSMenu(title: "视图"); view.submenu = vm
         vm.addItem(withTitle: "下一个标签", action: #selector(nextTab(_:)), keyEquivalent: "}")
         vm.addItem(withTitle: "上一个标签", action: #selector(previousTab(_:)), keyEquivalent: "{")
+        vm.addItem(withTitle: "标签向左移动", action: #selector(moveTabLeft(_:)), keyEquivalent: "")
+        vm.addItem(withTitle: "标签向右移动", action: #selector(moveTabRight(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "自动换行", action: #selector(toggleWrap(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "放大字体", action: #selector(zoomIn(_:)), keyEquivalent: "+")
         vm.addItem(withTitle: "缩小字体", action: #selector(zoomOut(_:)), keyEquivalent: "-")
@@ -325,6 +327,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.textStorage?.replaceCharacters(in: range, with: converted); editor.didChangeText()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(moveTabLeft(_:)) { return current > 0 }
+        if menuItem.action == #selector(moveTabRight(_:)) { return current + 1 < documents.count }
         if menuItem.action == #selector(toggleWrap(_:)) { menuItem.state = wrapsLines ? .on : .off }
         if menuItem.action == #selector(toggleSQLHighlight(_:)) { menuItem.state = sqlHighlightEnabled ? .on : .off }
         if menuItem.action == #selector(setLanguage(_:)), documents.indices.contains(current), SyntaxLanguage.allCases.indices.contains(menuItem.tag) { menuItem.state = documents[current].language == SyntaxLanguage.allCases[menuItem.tag] ? .on : .off }
@@ -549,6 +553,25 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     @objc func nextTab(_ sender: Any?) { selectAdjacentTab(offset: 1) }
     @objc func previousTab(_ sender: Any?) { selectAdjacentTab(offset: -1) }
+    @objc func moveTabLeft(_ sender: Any?) { moveCurrentTab(offset: -1) }
+    @objc func moveTabRight(_ sender: Any?) { moveCurrentTab(offset: 1) }
+    func moveCurrentTab(offset: Int) {
+        let source = current
+        let destination = source + offset
+        guard abs(offset) == 1, documents.indices.contains(source), documents.indices.contains(destination) else { return }
+        let item = tabs.tabViewItem(at: source)
+        let tabDelegate = tabs.delegate
+        tabs.delegate = nil
+        tabs.removeTabViewItem(item)
+        documents.swapAt(source, destination)
+        editors.swapAt(source, destination)
+        tabs.insertTabViewItem(item, at: destination)
+        tabs.delegate = tabDelegate
+        tabs.selectTabViewItem(item)
+        window.makeFirstResponder(editors[destination])
+        refresh()
+        scheduleRecovery()
+    }
     func selectAdjacentTab(offset: Int) {
         guard !documents.isEmpty else { return }
         let index = (current + offset + documents.count) % documents.count
