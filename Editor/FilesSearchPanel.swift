@@ -29,6 +29,7 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
         stack.addArrangedSubview(folderRow)
         let queryRow = NSStackView(views: [NSTextField(labelWithString: "查找："), query]); queryRow.orientation = .horizontal
         stack.addArrangedSubview(queryRow)
+        filter.identifier = NSUserInterfaceItemIdentifier("fileNameFilter")
         filter.placeholderString = "例如：*.sql;!*.generated.sql"
         let filterRow = NSStackView(views: [NSTextField(labelWithString: "文件过滤："), filter]); filterRow.orientation = .horizontal
         stack.addArrangedSubview(filterRow); recursive.state = .on

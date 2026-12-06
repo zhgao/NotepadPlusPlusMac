@@ -14,7 +14,7 @@ import AppKit
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap { descendants($0) } }
         let views = descendants(rootView)
         guard let field = views.compactMap({ $0 as? NSTextField }).first(where: { $0.isEditable }), let button = views.compactMap({ $0 as? NSButton }).first(where: { $0.title == "查找全部" }), let table = views.compactMap({ $0 as? NSTableView }).first else { fatalError("Search controls missing") }
-        guard let filter = views.compactMap({ $0 as? NSTextField }).first(where: { $0.placeholderString == "例如：*.sql;*.txt" }) else { fatalError("Filter control missing") }
+        guard let filter = views.compactMap({ $0 as? NSTextField }).first(where: { $0.identifier?.rawValue == "fileNameFilter" }) else { fatalError("Filter control missing") }
         field.stringValue = "中文"; filter.stringValue = "*.sql"; button.performClick(nil)
         let deadline = Date().addingTimeInterval(5)
         while table.numberOfRows == 0 && Date() < deadline { _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
