@@ -3,7 +3,10 @@ import AppKit
 @main struct Tests {
     static func main() {
         let application = NSApplication.shared; application.setActivationPolicy(.regular)
-        let delegate = App(); delegate.window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let suite = "notemac.whitespace-tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let delegate = App(viewPreferences: defaults); delegate.window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         delegate.newDocument(nil)
         let editor = delegate.editors[0], document = delegate.documents[0]
         let sql = "INSERT INTO t (id, name) VALUES (1, 'Alice');"
@@ -20,6 +23,13 @@ import AppKit
         precondition(editor.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil) != nil)
         precondition(editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: column.location, effectiveRange: nil) != nil)
         precondition(editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: value.location, effectiveRange: nil) != nil)
+        let oldSelection = editor.selectedRange(), oldDirty = document.dirty
+        delegate.toggleWhitespace(nil)
+        precondition(editor.layoutManager?.showsInvisibleCharacters == true)
+        precondition(editor.string == sql && editor.selectedRange() == oldSelection && document.dirty == oldDirty)
+        precondition(editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: value.location, effectiveRange: nil) != nil)
+        delegate.toggleWhitespace(nil)
+        precondition(editor.layoutManager?.showsInvisibleCharacters == false)
         // Switching to plain text invalidates queued syntax and leaves SQL backgrounds intact.
         document.language = .plain; delegate.scheduleSyntax(editor: editor, document: document)
         precondition(editor.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil) == nil)

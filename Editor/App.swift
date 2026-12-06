@@ -92,6 +92,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var editors: [NSTextView] = []
     let status = NSTextField(labelWithString: "")
     var autoIndentEnabled = true
+    var showsWhitespace = false
     var wrapsLines = false
     var sqlHighlightEnabled = true
     var indentationSettings = IndentationSettings.load(from: .standard)
@@ -132,6 +133,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             editorFontSize = CGFloat(min(40, max(8, size)))
         }
         autoIndentEnabled = viewPreferences.object(forKey: "editorAutoIndent") == nil || viewPreferences.bool(forKey: "editorAutoIndent")
+        showsWhitespace = viewPreferences.bool(forKey: "editorShowsWhitespace")
         wrapsLines = viewPreferences.bool(forKey: "editorWrapsLines")
         tabs.onReorder = { [weak self] source, destination in
             self?.moveDocumentTab(from: source, to: destination)
@@ -320,6 +322,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         vm.addItem(withTitle: "上一个标签", action: #selector(previousTab(_:)), keyEquivalent: "{")
         vm.addItem(withTitle: "标签向左移动", action: #selector(moveTabLeft(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "标签向右移动", action: #selector(moveTabRight(_:)), keyEquivalent: "")
+        vm.addItem(withTitle: "显示空白字符", action: #selector(toggleWhitespace(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "自动换行", action: #selector(toggleWrap(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "放大字体", action: #selector(zoomIn(_:)), keyEquivalent: "+")
         vm.addItem(withTitle: "缩小字体", action: #selector(zoomOut(_:)), keyEquivalent: "-")
@@ -386,6 +389,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         }
         if menuItem.action == #selector(moveTabLeft(_:)) { return current > 0 }
         if menuItem.action == #selector(moveTabRight(_:)) { return current + 1 < documents.count }
+        if menuItem.action == #selector(toggleWhitespace(_:)) { menuItem.state = showsWhitespace ? .on : .off }
         if menuItem.action == #selector(toggleWrap(_:)) { menuItem.state = wrapsLines ? .on : .off }
         if menuItem.action == #selector(toggleSQLHighlight(_:)) { menuItem.state = sqlHighlightEnabled ? .on : .off }
         if menuItem.action == #selector(setLanguage(_:)), documents.indices.contains(current), SyntaxLanguage.allCases.indices.contains(menuItem.tag) { menuItem.state = documents[current].language == SyntaxLanguage.allCases[menuItem.tag] ? .on : .off }
@@ -453,6 +457,14 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if wrapsLines { editor.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(editor.frame.height, scroll.contentSize.height))) }
         else { editor.setFrameSize(NSSize(width: max(editor.frame.width, scroll.contentSize.width), height: editor.frame.height)) }
         scroll.verticalRulerView?.needsDisplay = true
+    }
+    @objc func toggleWhitespace(_ sender: Any?) {
+        showsWhitespace.toggle()
+        viewPreferences.set(showsWhitespace, forKey: "editorShowsWhitespace")
+        for editor in editors {
+            editor.layoutManager?.showsInvisibleCharacters = showsWhitespace
+            editor.needsDisplay = true
+        }
     }
     @objc func toggleWrap(_ sender: Any?) { wrapsLines.toggle(); viewPreferences.set(wrapsLines, forKey: "editorWrapsLines"); for editor in editors { applyWrap(to: editor) } }
     func setEditorFontSize(_ size: CGFloat) {
@@ -577,6 +589,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular); editor.isVerticallyResizable = true; editor.isHorizontallyResizable = true; editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); editor.textContainer?.widthTracksTextView = false
         editor.allowsUndo = true; editor.usesFindBar = true; editor.delegate = self; scroll.documentView = editor; editors.append(editor)
         applyIndentationStyle(to: editor)
+        editor.layoutManager?.showsInvisibleCharacters = showsWhitespace
         let ruler = LineRuler(scrollView: scroll, editor: editor); ruler.document = doc; scroll.verticalRulerView = ruler; scroll.hasVerticalRuler = true; scroll.rulersVisible = true
         if wrapsLines { applyWrap(to: editor) }
         let item = NSTabViewItem(identifier: doc); item.label = doc.title; item.view = scroll; tabs.addTabViewItem(item); tabs.selectTabViewItem(item); window.makeFirstResponder(editor); updateStatus()
