@@ -59,6 +59,12 @@ import AppKit
         secondEditor.string = "changed"
         drain()
         precondition(activeEditor === editor, "Modified content must invalidate queued results")
+        secondEditor.string = "id second"
+        button("跨标签下一个").performClick(nil)
+        button("取消跨标签搜索").performClick(nil)
+        drain()
+        precondition(activeEditor === editor)
+        precondition(views.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "跨标签搜索已取消" })
         print("Search panel AppKit tests passed")
     }
 }

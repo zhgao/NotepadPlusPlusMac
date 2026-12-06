@@ -1,5 +1,11 @@
 import Foundation
 
+final class SearchCancellation {
+    private let lock = NSLock(); private var value = false
+    func cancel() { lock.lock(); value = true; lock.unlock() }
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return value }
+}
+
 struct SearchOptions {
     var regex = false
     var caseSensitive = false
@@ -17,9 +23,20 @@ enum SearchEngine {
         if options.wholeWord { pattern = "(?<![\\p{L}\\p{N}_])(?:\(pattern))(?![\\p{L}\\p{N}_])" }
         return try NSRegularExpression(pattern: pattern, options: options.caseSensitive ? [] : [.caseInsensitive])
     }
-    static func matches(_ text: String, query: String, options: SearchOptions) throws -> [NSTextCheckingResult] {
+    static func matches(_ text: String, query: String, options: SearchOptions, cancellation: SearchCancellation? = nil) throws -> [NSTextCheckingResult] {
         let regex = try expression(query, options: options)
-        return regex.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length))
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        guard let cancellation else { return regex.matches(in: text, range: range) }
+        guard !cancellation.isCancelled else { return [] }
+        var results: [NSTextCheckingResult] = []
+        regex.enumerateMatches(in: text, options: [.reportProgress], range: range) { match, _, stop in
+            if cancellation.isCancelled {
+                stop.pointee = true
+                return
+            }
+            if let match { results.append(match) }
+        }
+        return results
     }
     static func next(_ matches: [NSTextCheckingResult], selection: NSRange, backwards: Bool, lastZero: NSRange?) -> NSRange? {
         guard !matches.isEmpty else { return nil }

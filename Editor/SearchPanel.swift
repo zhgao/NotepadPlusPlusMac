@@ -9,6 +9,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     private let wholeWord = NSButton(checkboxWithTitle: "全词匹配", target: nil, action: nil)
     private let message = NSTextField(labelWithString: "")
     private let acrossWorker = LatestWorkQueue()
+    private var acrossCancellation: SearchCancellation?
     private var acrossGeneration = 0
     private var lastZero: NSRange?
     private var lastQuery = ""
@@ -34,7 +35,8 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         for (title, action) in actions { buttons.addArrangedSubview(NSButton(title: title, target: self, action: action)) }
         stack.addArrangedSubview(NSStackView(views: [
             NSButton(title: "跨标签上一个", target: self, action: #selector(previousAcross(_:))),
-            NSButton(title: "跨标签下一个", target: self, action: #selector(nextAcross(_:)))
+            NSButton(title: "跨标签下一个", target: self, action: #selector(nextAcross(_:))),
+            NSButton(title: "取消跨标签搜索", target: self, action: #selector(cancelAcross(_:)))
         ]))
         stack.addArrangedSubview(buttons); message.textColor = .secondaryLabelColor; stack.addArrangedSubview(message)
         panel.contentView = stack
@@ -57,8 +59,13 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     @objc private func nextAcross(_ sender: Any?) { findAcross(backwards: false) }
     @objc private func previousAcross(_ sender: Any?) { findAcross(backwards: true) }
     private func invalidateAcross() {
+        acrossCancellation?.cancel()
         acrossGeneration += 1
         acrossWorker.invalidate()
+    }
+    @objc private func cancelAcross(_ sender: Any?) {
+        invalidateAcross()
+        message.stringValue = "跨标签搜索已取消"
     }
     func windowWillClose(_ notification: Notification) { invalidateAcross() }
     private func findAcross(backwards: Bool) {
@@ -69,10 +76,12 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         let queryText = query.stringValue, searchOptions = options
         let selection = active.selectedRange()
         let previousZero = lastEditor === active && lastQuery == queryText && selection == lastZero ? lastZero : nil
+        let cancellation = SearchCancellation()
+        acrossCancellation = cancellation
         let generation = acrossGeneration
         message.stringValue = "正在搜索所有打开文档…"
         acrossWorker.submit(after: 0) { [weak self] in
-            let result = Result { try texts.map { try SearchEngine.matches($0, query: queryText, options: searchOptions).map(\.range) } }
+            let result = Result { try texts.map { try SearchEngine.matches($0, query: queryText, options: searchOptions, cancellation: cancellation).map(\.range) } }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.acrossGeneration == generation else { return }
                 let currentEditors = self.allEditors()

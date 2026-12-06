@@ -16,11 +16,6 @@ struct FileSearchReport {
     var truncated = false
     var cancelled = false
 }
-final class SearchCancellation {
-    private let lock = NSLock(); private var value = false
-    func cancel() { lock.lock(); value = true; lock.unlock() }
-    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return value }
-}
 enum FilesSearch {
     static func digest(_ text: String) -> Data { Data(SHA256.hash(data: Data(text.utf8))) }
     static func canNavigate(_ hit: FileSearchHit, in text: String) -> Bool {
