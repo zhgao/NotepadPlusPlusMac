@@ -33,6 +33,32 @@ import AppKit
         button("全部替换").performClick(nil); precondition(secondEditor.string == "value:77" && editor.string == "value:12 id=34")
         fields[0].stringValue = "("; button("下一个").performClick(nil)
         precondition(views.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("查找失败") })
+        fields[0].stringValue = "id"
+        button("正则表达式").state = .off
+        editor.string = "id first"
+        secondEditor.string = "id second"
+        var openEditors = [editor, secondEditor]
+        finder.allEditors = { openEditors }
+        finder.selectEditor = { activeEditor = $0 }
+        activeEditor = editor
+        editor.setSelectedRange(NSRange(location: 0, length: 2))
+        button("跨标签下一个").performClick(nil)
+        func drain() {
+            let deadline = Date().addingTimeInterval(0.5)
+            while Date() < deadline { _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+        }
+        drain()
+        precondition(activeEditor === secondEditor && secondEditor.selectedRange() == NSRange(location: 0, length: 2))
+        activeEditor = editor
+        button("跨标签下一个").performClick(nil)
+        openEditors = [editor]
+        drain()
+        precondition(activeEditor === editor, "Closed document must not receive a stale search result")
+        openEditors = [editor, secondEditor]
+        button("跨标签下一个").performClick(nil)
+        secondEditor.string = "changed"
+        drain()
+        precondition(activeEditor === editor, "Modified content must invalidate queued results")
         print("Search panel AppKit tests passed")
     }
 }

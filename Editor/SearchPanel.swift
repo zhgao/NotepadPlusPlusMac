@@ -8,6 +8,8 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     private let caseSensitive = NSButton(checkboxWithTitle: "区分大小写", target: nil, action: nil)
     private let wholeWord = NSButton(checkboxWithTitle: "全词匹配", target: nil, action: nil)
     private let message = NSTextField(labelWithString: "")
+    private let acrossWorker = LatestWorkQueue()
+    private var acrossGeneration = 0
     private var lastZero: NSRange?
     private var lastQuery = ""
     private weak var lastEditor: NSTextView?
@@ -41,6 +43,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     private var options: SearchOptions { SearchOptions(regex: regex.state == .on, caseSensitive: caseSensitive.state == .on, wholeWord: wholeWord.state == .on) }
     private func report(_ error: Error) { message.stringValue = "查找失败：\(error.localizedDescription)" }
     private func find(backwards: Bool) {
+        invalidateAcross()
         guard let editor = editor() else { return }
         do {
             let matches = try SearchEngine.matches(editor.string, query: query.stringValue, options: options)
@@ -53,29 +56,59 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     }
     @objc private func nextAcross(_ sender: Any?) { findAcross(backwards: false) }
     @objc private func previousAcross(_ sender: Any?) { findAcross(backwards: true) }
+    private func invalidateAcross() {
+        acrossGeneration += 1
+        acrossWorker.invalidate()
+    }
+    func windowWillClose(_ notification: Notification) { invalidateAcross() }
     private func findAcross(backwards: Bool) {
+        invalidateAcross()
         let editors = allEditors()
         guard let active = editor(), let current = editors.firstIndex(where: { $0 === active }) else { return }
-        do {
-            let matches = try editors.map { try SearchEngine.matches($0.string, query: query.stringValue, options: options).map(\.range) }
-            let previousZero = lastEditor === active && lastQuery == query.stringValue && active.selectedRange() == lastZero ? lastZero : nil
-            guard let hit = OpenDocumentSearch.next(matches, current: current, selection: active.selectedRange(), backwards: backwards, lastZero: previousZero) else {
-                message.stringValue = "所有打开文档中没有匹配项"
-                return
+        let texts = editors.map(\.string)
+        let queryText = query.stringValue, searchOptions = options
+        let selection = active.selectedRange()
+        let previousZero = lastEditor === active && lastQuery == queryText && selection == lastZero ? lastZero : nil
+        let generation = acrossGeneration
+        message.stringValue = "正在搜索所有打开文档…"
+        acrossWorker.submit(after: 0) { [weak self] in
+            let result = Result { try texts.map { try SearchEngine.matches($0, query: queryText, options: searchOptions).map(\.range) } }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.acrossGeneration == generation else { return }
+                let currentEditors = self.allEditors()
+                let unchanged = currentEditors.count == editors.count && zip(currentEditors, editors).allSatisfy { $0 === $1 }
+                guard unchanged, zip(currentEditors, texts).allSatisfy({ $0.string == $1 }),
+                      self.editor() === active, active.selectedRange() == selection,
+                      self.query.stringValue == queryText,
+                      self.options.regex == searchOptions.regex,
+                      self.options.caseSensitive == searchOptions.caseSensitive,
+                      self.options.wholeWord == searchOptions.wholeWord else {
+                    self.message.stringValue = "文档或查找条件已改变，请重新查找"
+                    return
+                }
+                switch result {
+                case .failure(let error): self.report(error)
+                case .success(let matches):
+                    guard let hit = OpenDocumentSearch.next(matches, current: current, selection: selection, backwards: backwards, lastZero: previousZero) else {
+                        self.message.stringValue = "所有打开文档中没有匹配项"
+                        return
+                    }
+                    let target = editors[hit.document]
+                    self.selectEditor(target)
+                    target.setSelectedRange(hit.range)
+                    target.scrollRangeToVisible(hit.range)
+                    self.lastZero = hit.range.length == 0 ? hit.range : nil
+                    self.lastEditor = target
+                    self.lastQuery = queryText
+                    self.message.stringValue = "共 \(matches.reduce(0) { $0 + $1.count }) 处匹配，位于第 \(hit.document + 1) 个标签"
+                }
             }
-            let target = editors[hit.document]
-            selectEditor(target)
-            target.setSelectedRange(hit.range)
-            target.scrollRangeToVisible(hit.range)
-            lastZero = hit.range.length == 0 ? hit.range : nil
-            lastEditor = target
-            lastQuery = query.stringValue
-            message.stringValue = "共 \(matches.reduce(0) { $0 + $1.count }) 处匹配，位于第 \(hit.document + 1) 个标签"
-        } catch { report(error) }
+        }
     }
     @objc private func next(_ sender: Any?) { find(backwards: false) }
     @objc private func previous(_ sender: Any?) { find(backwards: true) }
     @objc private func replace(_ sender: Any?) {
+        invalidateAcross()
         guard let editor = editor() else { return }
         do {
             let text = editor.string, range = editor.selectedRange(), expression = try SearchEngine.expression(query.stringValue, options: options)
@@ -90,6 +123,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         } catch { report(error) }
     }
     @objc private func replaceAll(_ sender: Any?) {
+        invalidateAcross()
         guard let editor = editor() else { return }
         do {
             let text = editor.string, (result, count) = try SearchEngine.replaceAll(text, query: query.stringValue, replacement: replacement.stringValue, options: options)
