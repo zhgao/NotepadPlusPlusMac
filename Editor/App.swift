@@ -267,6 +267,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         appMenu.addItem(withTitle: "退出 Notepad++Mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = NSMenuItem(); bar.addItem(file); let menu = NSMenu(title: "文件"); file.submenu = menu
         for (title, action, key) in [("新建", #selector(newDocument(_:)), "n"), ("打开…", #selector(openDocument(_:)), "o"), ("保存", #selector(saveDocument(_:)), "s"), ("全部保存", #selector(saveAll(_:)), ""), ("另存为…", #selector(saveAs(_:)), "S"), ("关闭标签", #selector(closeTab(_:)), "w")] { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        menu.addItem(withTitle: "打印…", action: #selector(printDocument(_:)), keyEquivalent: "p")
         menu.addItem(withTitle: "关闭其他标签", action: #selector(closeOtherTabs(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "关闭全部标签", action: #selector(closeAllTabs(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "恢复未保存的备份…", action: #selector(restoreBackup(_:)), keyEquivalent: "")
@@ -570,6 +571,14 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard documents[i].dirty else { return true }
         let a = NSAlert(); a.messageText = "保存对“\(documents[i].title)”的更改？"; a.addButton(withTitle: "保存"); a.addButton(withTitle: "取消"); a.addButton(withTitle: "不保存")
         switch a.runModal() { case .alertFirstButtonReturn: return save(i, forcePanel: false); case .alertThirdButtonReturn: return true; default: return false }
+    }
+    @objc func printDocument(_ sender: Any?) {
+        guard editors.indices.contains(current) else { return }
+        let editor = editors[current]
+        let font = editor.font ?? .monospacedSystemFont(ofSize: 13, weight: .regular)
+        let operation = DocumentPrinting.operation(text: editor.string, font: font, printInfo: .shared)
+        operation.jobTitle = documents[current].url?.lastPathComponent ?? "未命名"
+        operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
     }
     @objc func nextTab(_ sender: Any?) { selectAdjacentTab(offset: 1) }
     @objc func previousTab(_ sender: Any?) { selectAdjacentTab(offset: -1) }
