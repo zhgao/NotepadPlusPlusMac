@@ -112,8 +112,19 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     var current: Int { guard let item = tabs.selectedTabViewItem else { return 0 }; return max(0, tabs.indexOfTabViewItem(item)) }
 
-    override init() {
+    private let viewPreferences: UserDefaults
+
+    override convenience init() {
+        self.init(viewPreferences: .standard)
+    }
+    init(viewPreferences: UserDefaults) {
+        self.viewPreferences = viewPreferences
         super.init()
+        let savedSize = viewPreferences.object(forKey: "editorFontSize") as? NSNumber
+        if let size = savedSize?.doubleValue, size.isFinite {
+            editorFontSize = CGFloat(min(40, max(8, size)))
+        }
+        wrapsLines = viewPreferences.bool(forKey: "editorWrapsLines")
         tabs.onReorder = { [weak self] source, destination in
             self?.moveDocumentTab(from: source, to: destination)
         }
@@ -404,9 +415,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         else { editor.setFrameSize(NSSize(width: max(editor.frame.width, scroll.contentSize.width), height: editor.frame.height)) }
         scroll.verticalRulerView?.needsDisplay = true
     }
-    @objc func toggleWrap(_ sender: Any?) { wrapsLines.toggle(); for editor in editors { applyWrap(to: editor) } }
+    @objc func toggleWrap(_ sender: Any?) { wrapsLines.toggle(); viewPreferences.set(wrapsLines, forKey: "editorWrapsLines"); for editor in editors { applyWrap(to: editor) } }
     func setEditorFontSize(_ size: CGFloat) {
+        guard size.isFinite else { return }
         editorFontSize = min(40, max(8, size))
+        viewPreferences.set(Double(editorFontSize), forKey: "editorFontSize")
         for (index, editor) in editors.enumerated() {
             editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular)
             applyIndentationStyle(to: editor)

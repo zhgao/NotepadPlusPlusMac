@@ -35,3 +35,5 @@ SQL 列值关联高亮参考 [SQL Column Highlighter](https://github.com/zhgao/n
 构建应用包：`bash scripts/package.sh`，生成 `dist/Notepad++Mac.app`。项目独立实现，参考 [Notepad++ 官方项目](https://github.com/notepad-plus-plus/notepad-plus-plus) 的基础编辑功能，并未包含其源码。
 
 “视图”菜单提供前后标签切换（⌘⇧] / ⌘⇧[），到末尾时循环；可拖动标签到另一张标签上调整顺序，也可用“标签向左移动”和“标签向右移动”。“文件”菜单支持关闭其他标签和关闭全部标签，未保存文档会先逐一确认，取消后保留全部标签。
+
+字号缩放和自动换行会保存为应用偏好，重启后自动恢复，新建标签也使用当前设置。
