@@ -6,8 +6,34 @@ import AppKit
         application.setActivationPolicy(.regular)
         let app = App()
         app.window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        app.tabs.frame = app.window.contentView!.bounds
+        app.window.contentView = app.tabs
+        app.tabs.delegate = app
+        app.window.makeKeyAndOrderFront(nil)
         for _ in 0..<3 { app.newDocument(nil) }
         let first = app.documents[0], middle = app.documents[1], last = app.documents[2]
+        app.window.layoutIfNeeded()
+        func point(for item: NSTabViewItem) -> NSPoint {
+            for y in stride(from: 0.0, through: Double(app.tabs.bounds.height), by: 2) {
+                for x in stride(from: 0.0, through: Double(app.tabs.bounds.width), by: 2) {
+                    let point = NSPoint(x: x, y: y)
+                    if app.tabs.tabViewItem(at: point) === item { return app.tabs.convert(point, to: nil) }
+                }
+            }
+            fatalError("Tab label not visible")
+        }
+        let start = point(for: app.tabs.tabViewItem(at: 0))
+        let end = point(for: app.tabs.tabViewItem(at: 2))
+        func event(_ type: NSEvent.EventType, at point: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: app.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        application.postEvent(event(.leftMouseUp, at: end), atStart: true)
+        application.postEvent(event(.leftMouseDragged, at: end), atStart: true)
+        app.tabs.mouseDown(with: event(.leftMouseDown, at: start))
+        precondition(app.documents[2] === first && app.documents[0] === middle && app.documents[1] === last)
+        precondition(app.current == 2)
+        app.moveDocumentTab(from: 2, to: 0)
+        app.tabs.selectTabViewItem(at: 2)
         app.nextTab(nil)
         precondition(app.current == 0)
         app.previousTab(nil)

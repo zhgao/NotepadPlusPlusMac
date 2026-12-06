@@ -82,7 +82,7 @@ final class Document {
 
 final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewDelegate, NSWindowDelegate, NSMenuItemValidation {
     var window: NSWindow!
-    let tabs = NSTabView()
+    let tabs = DocumentTabView()
     var documents: [Document] = []
     var editors: [NSTextView] = []
     let status = NSTextField(labelWithString: "")
@@ -111,6 +111,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             .appendingPathComponent("\(recoveryID).json")
     }
     var current: Int { guard let item = tabs.selectedTabViewItem else { return 0 }; return max(0, tabs.indexOfTabViewItem(item)) }
+
+    override init() {
+        super.init()
+        tabs.onReorder = { [weak self] source, destination in
+            self?.moveDocumentTab(from: source, to: destination)
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -556,15 +563,19 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func moveTabLeft(_ sender: Any?) { moveCurrentTab(offset: -1) }
     @objc func moveTabRight(_ sender: Any?) { moveCurrentTab(offset: 1) }
     func moveCurrentTab(offset: Int) {
-        let source = current
-        let destination = source + offset
-        guard abs(offset) == 1, documents.indices.contains(source), documents.indices.contains(destination) else { return }
+        guard offset == -1 || offset == 1 else { return }
+        moveDocumentTab(from: current, to: current + offset)
+    }
+    func moveDocumentTab(from source: Int, to destination: Int) {
+        guard source != destination, documents.indices.contains(source), documents.indices.contains(destination) else { return }
         let item = tabs.tabViewItem(at: source)
         let tabDelegate = tabs.delegate
         tabs.delegate = nil
         tabs.removeTabViewItem(item)
-        documents.swapAt(source, destination)
-        editors.swapAt(source, destination)
+        let document = documents.remove(at: source)
+        let editor = editors.remove(at: source)
+        documents.insert(document, at: destination)
+        editors.insert(editor, at: destination)
         tabs.insertTabViewItem(item, at: destination)
         tabs.delegate = tabDelegate
         tabs.selectTabViewItem(item)
