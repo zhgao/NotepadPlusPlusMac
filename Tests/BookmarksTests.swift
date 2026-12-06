@@ -1,7 +1,7 @@
 import Foundation
 
 @main struct Tests {
-    static func main() {
+    static func main() throws {
         var marks = Bookmarks(); marks.toggle(1); marks.toggle(3)
         precondition(marks.next(after: 1, backwards: false) == 3 && marks.next(after: 3, backwards: false) == 1)
         precondition(marks.next(after: 1, backwards: true) == 3)
@@ -24,6 +24,12 @@ import Foundation
         selected.invert(in: "a\r")
         precondition(selected.lines == [0, 1])
         precondition(selected.copiedLines(in: "a\r") == "a\r")
+        let marked = try Bookmarks.matchingLines(in: "a\r\nb\nc", query: "a\\r\\nb", options: SearchOptions(regex: true), cancellation: SearchCancellation())
+        precondition(marked == [0, 1])
+        let zeroLines = try Bookmarks.matchingLines(in: "a\n", query: "$", options: SearchOptions(regex: true), cancellation: SearchCancellation())
+        precondition(zeroLines.contains(1))
+        selected.add(lines: [0, 0, 1])
+        precondition(selected.lines == [0, 1])
         var samples = [""]
         for _ in 0..<4 { samples += samples.flatMap { prefix in ["a", "\r", "\n"].map { prefix + $0 } } }
         for sample in Set(samples) {

@@ -8,6 +8,23 @@ struct Bookmarks {
         let matches = positions.filter { $0.value == line }.map(\.key)
         if matches.isEmpty { positions[UUID()] = line } else { for id in matches { positions.removeValue(forKey: id) } }
     }
+    mutating func add(lines newLines: Set<Int>) {
+        let existing = lines
+        for line in newLines where !existing.contains(line) { positions[UUID()] = line }
+    }
+    static func matchingLines(in text: String, query: String, options: SearchOptions, cancellation: SearchCancellation) throws -> Set<Int> {
+        let expression = try SearchEngine.expression(query, options: options)
+        let metrics = TextMetrics(text)
+        var lines: Set<Int> = []
+        expression.enumerateMatches(in: text, options: [.reportProgress], range: NSRange(text.startIndex..., in: text)) { match, _, stop in
+            if cancellation.isCancelled { stop.pointee = true; return }
+            guard let match else { return }
+            let start = metrics.lineNumber(at: match.range.location) - 1
+            let end = metrics.lineNumber(at: match.range.length == 0 ? match.range.location : NSMaxRange(match.range) - 1) - 1
+            lines.formUnion(start...end)
+        }
+        return lines
+    }
     func copiedLines(in string: String) -> String {
         let text = string as NSString
         let starts = TextMetrics(string).starts

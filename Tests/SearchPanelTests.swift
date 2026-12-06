@@ -65,6 +65,16 @@ import AppKit
         drain()
         precondition(activeEditor === editor)
         precondition(views.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "跨标签搜索已取消" })
+        var marked: Set<Int> = []
+        finder.markLines = { target, lines in
+            precondition(target === editor)
+            marked = lines
+        }
+        editor.string = "id one\nid two"
+        fields[0].stringValue = "id"
+        button("匹配行加书签").performClick(nil)
+        drain()
+        precondition(marked == [0, 1] && editor.string == "id one\nid two")
         print("Search panel AppKit tests passed")
     }
 }

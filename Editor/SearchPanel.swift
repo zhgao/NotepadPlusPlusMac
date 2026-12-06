@@ -14,6 +14,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     private var lastZero: NSRange?
     private var lastQuery = ""
     private weak var lastEditor: NSTextView?
+    var markLines: (NSTextView, Set<Int>) -> Void = { _, _ in }
     var allEditors: () -> [NSTextView] = { [] }
     var selectEditor: (NSTextView) -> Void = { _ in }
     var editor: () -> NSTextView?
@@ -30,7 +31,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         }
         stack.addArrangedSubview(row("查找：", query)); stack.addArrangedSubview(row("替换：", replacement))
         stack.addArrangedSubview(NSStackView(views: [regex, caseSensitive, wholeWord]))
-        let actions: [(String, Selector)] = [("上一个", #selector(previous(_:))), ("下一个", #selector(next(_:))), ("替换", #selector(replace(_:))), ("全部替换", #selector(replaceAll(_:)))]
+        let actions: [(String, Selector)] = [("上一个", #selector(previous(_:))), ("下一个", #selector(next(_:))), ("替换", #selector(replace(_:))), ("全部替换", #selector(replaceAll(_:))), ("匹配行加书签", #selector(markMatchingLines(_:)))]
         let buttons = NSStackView(); buttons.spacing = 6
         for (title, action) in actions { buttons.addArrangedSubview(NSButton(title: title, target: self, action: action)) }
         stack.addArrangedSubview(NSStackView(views: [
@@ -55,6 +56,34 @@ final class SearchPanel: NSObject, NSWindowDelegate {
             lastZero = range.length == 0 ? range : nil; lastQuery = query.stringValue; lastEditor = editor
             message.stringValue = "找到 \(matches.count) 处匹配"
         } catch { report(error) }
+    }
+    @objc private func markMatchingLines(_ sender: Any?) {
+        invalidateAcross()
+        guard let active = editor() else { return }
+        let text = active.string, queryText = query.stringValue, searchOptions = options
+        let cancellation = SearchCancellation()
+        acrossCancellation = cancellation
+        let generation = acrossGeneration
+        message.stringValue = "正在标记匹配行…"
+        acrossWorker.submit(after: 0) { [weak self] in
+            let result = Result { try Bookmarks.matchingLines(in: text, query: queryText, options: searchOptions, cancellation: cancellation) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.acrossGeneration == generation else { return }
+                guard self.editor() === active, active.string == text, self.query.stringValue == queryText,
+                      self.options.regex == searchOptions.regex,
+                      self.options.caseSensitive == searchOptions.caseSensitive,
+                      self.options.wholeWord == searchOptions.wholeWord else {
+                    self.message.stringValue = "文档或查找条件已改变，请重新查找"
+                    return
+                }
+                switch result {
+                case .failure(let error): self.report(error)
+                case .success(let lines):
+                    self.markLines(active, lines)
+                    self.message.stringValue = "已为 \(lines.count) 个匹配行添加书签"
+                }
+            }
+        }
     }
     @objc private func nextAcross(_ sender: Any?) { findAcross(backwards: false) }
     @objc private func previousAcross(_ sender: Any?) { findAcross(backwards: true) }
