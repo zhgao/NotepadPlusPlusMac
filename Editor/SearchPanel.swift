@@ -11,6 +11,8 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     private var lastZero: NSRange?
     private var lastQuery = ""
     private weak var lastEditor: NSTextView?
+    var allEditors: () -> [NSTextView] = { [] }
+    var selectEditor: (NSTextView) -> Void = { _ in }
     var editor: () -> NSTextView?
 
     init(editor: @escaping () -> NSTextView?) {
@@ -28,6 +30,10 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         let actions: [(String, Selector)] = [("上一个", #selector(previous(_:))), ("下一个", #selector(next(_:))), ("替换", #selector(replace(_:))), ("全部替换", #selector(replaceAll(_:)))]
         let buttons = NSStackView(); buttons.spacing = 6
         for (title, action) in actions { buttons.addArrangedSubview(NSButton(title: title, target: self, action: action)) }
+        stack.addArrangedSubview(NSStackView(views: [
+            NSButton(title: "跨标签上一个", target: self, action: #selector(previousAcross(_:))),
+            NSButton(title: "跨标签下一个", target: self, action: #selector(nextAcross(_:)))
+        ]))
         stack.addArrangedSubview(buttons); message.textColor = .secondaryLabelColor; stack.addArrangedSubview(message)
         panel.contentView = stack
     }
@@ -43,6 +49,28 @@ final class SearchPanel: NSObject, NSWindowDelegate {
             editor.setSelectedRange(range); editor.scrollRangeToVisible(range)
             lastZero = range.length == 0 ? range : nil; lastQuery = query.stringValue; lastEditor = editor
             message.stringValue = "找到 \(matches.count) 处匹配"
+        } catch { report(error) }
+    }
+    @objc private func nextAcross(_ sender: Any?) { findAcross(backwards: false) }
+    @objc private func previousAcross(_ sender: Any?) { findAcross(backwards: true) }
+    private func findAcross(backwards: Bool) {
+        let editors = allEditors()
+        guard let active = editor(), let current = editors.firstIndex(where: { $0 === active }) else { return }
+        do {
+            let matches = try editors.map { try SearchEngine.matches($0.string, query: query.stringValue, options: options).map(\.range) }
+            let previousZero = lastEditor === active && lastQuery == query.stringValue && active.selectedRange() == lastZero ? lastZero : nil
+            guard let hit = OpenDocumentSearch.next(matches, current: current, selection: active.selectedRange(), backwards: backwards, lastZero: previousZero) else {
+                message.stringValue = "所有打开文档中没有匹配项"
+                return
+            }
+            let target = editors[hit.document]
+            selectEditor(target)
+            target.setSelectedRange(hit.range)
+            target.scrollRangeToVisible(hit.range)
+            lastZero = hit.range.length == 0 ? hit.range : nil
+            lastEditor = target
+            lastQuery = query.stringValue
+            message.stringValue = "共 \(matches.reduce(0) { $0 + $1.count }) 处匹配，位于第 \(hit.document + 1) 个标签"
         } catch { report(error) }
     }
     @objc private func next(_ sender: Any?) { find(backwards: false) }

@@ -235,6 +235,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func showFind(_ sender: Any?) { editors[current].performFindPanelAction(NSMenuItem.withFindTag()) }
     @objc func showAdvancedFind(_ sender: Any?) {
         if searchPanel == nil { searchPanel = SearchPanel { [weak self] in guard let self, self.editors.indices.contains(self.current) else { return nil }; return self.editors[self.current] } }
+        searchPanel?.allEditors = { [weak self] in self?.editors ?? [] }
+        searchPanel?.selectEditor = { [weak self] editor in
+            guard let self, let index = self.editors.firstIndex(where: { $0 === editor }) else { return }
+            self.tabs.selectTabViewItem(at: index)
+        }
         searchPanel?.show()
     }
     @objc func showFilesSearch(_ sender: Any?) {
