@@ -9,6 +9,16 @@ struct IndentationSettings: Equatable {
         return IndentationSettings(width: raw, useSpaces: defaults.bool(forKey: "indentUseSpaces"))
     }
     func save(to defaults: UserDefaults) { defaults.set(width, forKey: "indentWidth"); defaults.set(useSpaces, forKey: "indentUseSpaces") }
+    static func languageOverride(_ language: String, from defaults: UserDefaults) -> IndentationSettings? {
+        guard let values = defaults.dictionary(forKey: "indentLanguage." + language),
+              let width = values["width"] as? Int, let spaces = values["useSpaces"] as? Bool else { return nil }
+        return IndentationSettings(width: width, useSpaces: spaces)
+    }
+    static func setLanguageOverride(_ settings: IndentationSettings?, language: String, defaults: UserDefaults) {
+        let key = "indentLanguage." + language
+        if let settings { defaults.set(["width": settings.width, "useSpaces": settings.useSpaces], forKey: key) }
+        else { defaults.removeObject(forKey: key) }
+    }
     func spacesToNextStop(in text: NSString, at position: Int) -> Int {
         let safe = min(max(0, position), text.length)
         let start = text.lineRange(for: NSRange(location: safe, length: 0)).location

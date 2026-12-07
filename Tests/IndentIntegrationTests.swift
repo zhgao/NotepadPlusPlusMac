@@ -99,6 +99,19 @@ import AppKit
         _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
         delegate.undoEditing(nil)
         precondition(editor.string == "  a  \r\nb\t")
-        print("Editing operations and whitespace cleanup AppKit tests passed")
+        delegate.setLanguageIndentation(IndentationSettings(width: 3, useSpaces: true), for: .python)
+        let item = NSMenuItem()
+        item.tag = SyntaxLanguage.allCases.firstIndex(of: .python)!
+        delegate.setLanguage(item)
+        editor.string = "a"
+        editor.setSelectedRange(NSRange(location: 1, length: 0))
+        editor.insertTab(nil)
+        precondition(editor.string == "a  ")
+        precondition(IndentationSettings.languageOverride("Python", from: defaults)?.width == 3)
+        delegate.setIndentationSettings(IndentationSettings(width: 8, useSpaces: false))
+        precondition(delegate.resolvedIndentation(for: editor).width == 3)
+        delegate.resetLanguageIndentation(nil)
+        precondition(delegate.resolvedIndentation(for: editor).width == 8 && !delegate.resolvedIndentation(for: editor).useSpaces)
+        print("Editing operations and language indentation AppKit tests passed")
     }
 }

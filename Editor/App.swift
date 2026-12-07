@@ -210,7 +210,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 let cursor = min(max(0, item.cursor), text.length)
                 let safe = cursor < text.length ? text.rangeOfComposedCharacterSequence(at: cursor).location : cursor
                 editor.setSelectedRange(NSRange(location: safe, length: 0))
-                if let language = SyntaxLanguage(rawValue: item.language) { documents[index].language = language; scheduleSyntax(editor: editor, document: documents[index]) }
+                if let language = SyntaxLanguage(rawValue: item.language) { documents[index].language = language; applyIndentationStyle(to: editor); scheduleSyntax(editor: editor, document: documents[index]) }
                 if let lines = item.bookmarks, let fingerprint = item.bookmarkFingerprint, let opened = documents[index].diskSnapshot, SessionFingerprint.of(opened) == fingerprint {
                     let count = TextMetrics(editor.string).starts.count
                     for line in Set(lines) where line >= 0 && line < count { documents[index].bookmarks.toggle(line) }
@@ -361,6 +361,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         appearanceItem.submenu = appearanceMenu
         settingsMenu.addItem(appearanceItem)
         settingsMenu.addItem(withTitle: "自动缩进", action: #selector(toggleAutoIndent(_:)), keyEquivalent: "")
+        settingsMenu.addItem(withTitle: "当前语言缩进设置…", action: #selector(configureLanguageIndentation(_:)), keyEquivalent: "")
+        settingsMenu.addItem(withTitle: "当前语言使用全局缩进", action: #selector(resetLanguageIndentation(_:)), keyEquivalent: "")
         settingsMenu.addItem(withTitle: "缩进设置…", action: #selector(configureIndentation(_:)), keyEquivalent: "")
         let sql = NSMenuItem(); bar.addItem(sql); let sm = NSMenu(title: "SQL"); sql.submenu = sm
         sm.addItem(withTitle: "列值关联高亮", action: #selector(toggleSQLHighlight(_:)), keyEquivalent: "")
@@ -465,6 +467,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func setLanguage(_ sender: NSMenuItem) {
         guard documents.indices.contains(current), SyntaxLanguage.allCases.indices.contains(sender.tag) else { return }
         documents[current].language = SyntaxLanguage.allCases[sender.tag]
+        applyIndentationStyle(to: editors[current])
         scheduleSyntax(editor: editors[current], document: documents[current]); updateStatus()
     }
     func scheduleSyntax(editor: NSTextView, document: Document) {
@@ -544,10 +547,26 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             if documents.indices.contains(index) { updateRuler(editor: editor, document: documents[index]) }
         }
     }
+    func resolvedIndentation(for editor: NSTextView) -> IndentationSettings {
+        guard let index = editors.firstIndex(of: editor) else { return indentationSettings }
+        return IndentationSettings.languageOverride(documents[index].language.rawValue, from: indentationDefaults) ?? indentationSettings
+    }
+    func setLanguageIndentation(_ settings: IndentationSettings?, for language: SyntaxLanguage) {
+        IndentationSettings.setLanguageOverride(settings, language: language.rawValue, defaults: indentationDefaults)
+        for (index, editor) in editors.enumerated() where documents[index].language == language { applyIndentationStyle(to: editor) }
+    }
+    @objc func configureLanguageIndentation(_ sender: Any?) {
+        guard documents.indices.contains(current) else { return }
+        showIndentationSettings(language: documents[current].language)
+    }
+    @objc func resetLanguageIndentation(_ sender: Any?) {
+        guard documents.indices.contains(current) else { return }
+        setLanguageIndentation(nil, for: documents[current].language)
+    }
     func applyIndentationStyle(to editor: NSTextView) {
         let font = editor.font ?? .monospacedSystemFont(ofSize: editorFontSize, weight: .regular)
         let spaceWidth = (" " as NSString).size(withAttributes: [.font: font]).width
-        let style = NSMutableParagraphStyle(); style.tabStops = []; style.defaultTabInterval = spaceWidth * CGFloat(indentationSettings.width)
+        let style = NSMutableParagraphStyle(); style.tabStops = []; style.defaultTabInterval = spaceWidth * CGFloat(resolvedIndentation(for: editor).width)
         editor.defaultParagraphStyle = style
         if let storage = editor.textStorage, storage.length > 0 { storage.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: storage.length)) }
         var typing = editor.typingAttributes; typing[.paragraphStyle] = style; editor.typingAttributes = typing
@@ -556,16 +575,19 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         indentationSettings = settings; settings.save(to: indentationDefaults)
         for editor in editors { applyIndentationStyle(to: editor) }
     }
-    @objc func configureIndentation(_ sender: Any?) {
-        let alert = NSAlert(); alert.messageText = "缩进设置"
-        let field = NSTextField(string: "\(indentationSettings.width)"); field.widthAnchor.constraint(equalToConstant: 60).isActive = true
-        let checkbox = NSButton(checkboxWithTitle: "使用空格代替制表符", target: nil, action: nil); checkbox.state = indentationSettings.useSpaces ? .on : .off
+    @objc func configureIndentation(_ sender: Any?) { showIndentationSettings(language: nil) }
+    private func showIndentationSettings(language: SyntaxLanguage?) {
+        let settings = language.flatMap { IndentationSettings.languageOverride($0.rawValue, from: indentationDefaults) } ?? indentationSettings
+        let alert = NSAlert(); alert.messageText = language.map { $0.rawValue + " 缩进设置" } ?? "全局缩进设置"
+        let field = NSTextField(string: "\(settings.width)"); field.widthAnchor.constraint(equalToConstant: 60).isActive = true
+        let checkbox = NSButton(checkboxWithTitle: "使用空格代替制表符", target: nil, action: nil); checkbox.state = settings.useSpaces ? .on : .off
         let stack = NSStackView(views: [NSStackView(views: [NSTextField(labelWithString: "缩进宽度（1–16）："), field]), checkbox]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
         stack.frame = NSRect(x: 0, y: 0, width: 300, height: 60)
         alert.accessoryView = stack; alert.addButton(withTitle: "确定"); alert.addButton(withTitle: "取消"); alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         guard let width = Int(field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)), (1...16).contains(width) else { let invalid = NSAlert(); invalid.messageText = "请输入 1 到 16 之间的整数"; invalid.runModal(); return }
-        setIndentationSettings(IndentationSettings(width: width, useSpaces: checkbox.state == .on))
+        let chosen = IndentationSettings(width: width, useSpaces: checkbox.state == .on)
+        if let language { setLanguageIndentation(chosen, for: language) } else { setIndentationSettings(chosen) }
     }
     func updateRuler(editor: NSTextView, document: Document) {
         guard let ruler = editor.enclosingScrollView?.verticalRulerView else { return }
@@ -650,8 +672,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if old != doc.bookmarks.positions { let updated = doc.bookmarks.positions; doc.bookmarks.positions = old; restoreBookmarks(updated, document: doc, editor: textView) }
         return true
     }
-    @objc func indentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: false, spacesPerTab: indentationSettings.width, useSpaces: indentationSettings.useSpaces), to: editor) }
-    @objc func unindentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: true, spacesPerTab: indentationSettings.width, useSpaces: indentationSettings.useSpaces), to: editor) }
+    @objc func indentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: false, spacesPerTab: resolvedIndentation(for: editor).width, useSpaces: resolvedIndentation(for: editor).useSpaces), to: editor) }
+    @objc func unindentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: true, spacesPerTab: resolvedIndentation(for: editor).width, useSpaces: resolvedIndentation(for: editor).useSpaces), to: editor) }
     @objc func moveLinesUp(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: true), to: editor) }
     @objc func moveLinesDown(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: false), to: editor) }
     @objc func goToMatchingBracket(_ sender: Any?) {
@@ -698,14 +720,14 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.autoresizingMask = [.width, .height]
         let editor = SQLTextView(frame: scroll.bounds); editor.isRichText = false; editor.isAutomaticQuoteSubstitutionEnabled = false; editor.isAutomaticDashSubstitutionEnabled = false; editor.isAutomaticTextReplacementEnabled = false
         editor.onDoubleClick = { [weak self, weak editor] in guard let self, let editor else { return }; self.highlightSQL(editor, allowValue: true) }
-        editor.onIndent = { [weak self, weak editor] remove in guard let self, let editor else { return }; let settings = self.indentationSettings; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: remove, spacesPerTab: settings.width, useSpaces: settings.useSpaces), to: editor) }
+        editor.onIndent = { [weak self, weak editor] remove in guard let self, let editor else { return }; let settings = self.resolvedIndentation(for: editor); LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: remove, spacesPerTab: settings.width, useSpaces: settings.useSpaces), to: editor) }
         editor.onNewline = { [weak self, weak editor] in
             guard let self, let editor,
                   let value = AutoIndentation.insertion(in: editor.string as NSString, at: editor.selectedRange().location, enabled: self.autoIndentEnabled) else { return false }
             editor.insertText(value, replacementRange: editor.selectedRange())
             return true
         }
-        editor.onPlainTab = { [weak self, weak editor] in guard let self, let editor, self.indentationSettings.useSpaces else { return false }; let count = self.indentationSettings.spacesToNextStop(in: editor.string as NSString, at: editor.selectedRange().location); editor.insertText(String(repeating: " ", count: count), replacementRange: editor.selectedRange()); return true }
+        editor.onPlainTab = { [weak self, weak editor] in guard let self, let editor, self.resolvedIndentation(for: editor).useSpaces else { return false }; let count = self.resolvedIndentation(for: editor).spacesToNextStop(in: editor.string as NSString, at: editor.selectedRange().location); editor.insertText(String(repeating: " ", count: count), replacementRange: editor.selectedRange()); return true }
         editor.textColor = .textColor; editor.backgroundColor = .textBackgroundColor; editor.insertionPointColor = .textColor
         editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular); editor.isVerticallyResizable = true; editor.isHorizontallyResizable = true; editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); editor.textContainer?.widthTracksTextView = false
         editor.allowsUndo = true; editor.usesFindBar = true; editor.delegate = self; scroll.documentView = editor; editors.append(editor)
@@ -732,7 +754,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 guard properties.isRegularFile == true else { throw NSError(domain: "NoteMac", code: 4, userInfo: [NSLocalizedDescriptionKey: "请选择普通文本文件。"] ) }
                 let data = try Data(contentsOf: canonical)
                 guard let pair = TextFileCodec.decode(data) else { throw NSError(domain: "NoteMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法识别文件编码"]) }
-                newDocument(nil); let doc = documents[current]; doc.url = url; doc.diskTargetURL = canonical; doc.format = pair.1; doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url); noteRecentFile(url); editors[current].string = pair.0; scheduleSyntax(editor: editors[current], document: doc); scheduleMetrics(editor: editors[current], document: doc); refresh()
+                newDocument(nil); let doc = documents[current]; doc.url = url; doc.diskTargetURL = canonical; doc.format = pair.1; doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url); noteRecentFile(url); editors[current].string = pair.0; applyIndentationStyle(to: editors[current]); scheduleSyntax(editor: editors[current], document: doc); scheduleMetrics(editor: editors[current], document: doc); refresh()
             } catch { NSAlert(error: error).runModal() }
         }
     }
@@ -976,6 +998,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             let text = editor.string as NSString, cursor = min(max(0, saved.cursor ?? 0), text.length)
             let safe = cursor < text.length ? text.rangeOfComposedCharacterSequence(at: cursor).location : cursor
             editor.setSelectedRange(NSRange(location: safe, length: 0)); editor.undoManager?.removeAllActions()
+            applyIndentationStyle(to: editor)
             scheduleSyntax(editor: editor, document: doc); scheduleMetrics(editor: editor, document: doc)
         }
         refresh(); scheduleRecovery(); return unassociated
