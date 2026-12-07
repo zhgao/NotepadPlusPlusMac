@@ -138,6 +138,12 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var recentFilesStore: RecentFilesStore?
     private var restoringSession = false
     private var externalCheckRunning = false
+    private var externalCheckPending = false
+    var fileMonitoringEnabled = false
+    var externalChangeHandler: ((Document, URL, FileChangeCheck.Observation) -> Void)?
+    private lazy var fileWatcher = FileSystemWatcher { [weak self] in
+        DispatchQueue.main.async { [weak self] in self?.checkCurrentFileForChanges() }
+    }
     private let viewPreferences: UserDefaults
 
     override convenience init() {
@@ -160,6 +166,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        fileMonitoringEnabled = true
         NSApp.appearance = appearanceSetting.nativeAppearance
         if sessionPersistenceEnabled { recentFilesStore = RecentFilesStore(defaults: viewPreferences) }
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -961,10 +968,17 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         switch a.runModal() { case .alertFirstButtonReturn: return save(i, forcePanel: false); case .alertThirdButtonReturn: return true; default: return false }
     }
     func applicationDidBecomeActive(_ notification: Notification) {
+        updateFileMonitoring()
         checkCurrentFileForChanges()
     }
+    func windowDidBecomeKey(_ notification: Notification) { checkCurrentFileForChanges() }
+    func updateFileMonitoring() {
+        guard fileMonitoringEnabled else { return }
+        fileWatcher.setFiles(documents.compactMap(\.url))
+    }
     func checkCurrentFileForChanges() {
-        guard !externalCheckRunning, window?.isKeyWindow == true, documents.indices.contains(current) else { return }
+        guard window?.isKeyWindow == true, NSApp.modalWindow == nil, documents.indices.contains(current) else { return }
+        guard !externalCheckRunning else { externalCheckPending = true; return }
         let document = documents[current]
         guard let url = document.url, let snapshot = document.diskSnapshot else { return }
         externalCheckRunning = true
@@ -973,12 +987,18 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             DispatchQueue.main.async { [weak self, weak document] in
                 guard let self else { return }
                 self.externalCheckRunning = false
+                defer {
+                    if self.externalCheckPending {
+                        self.externalCheckPending = false
+                        DispatchQueue.main.async { [weak self] in self?.checkCurrentFileForChanges() }
+                    }
+                }
                 if let document, self.documents.indices.contains(self.current), self.documents[self.current] !== document {
                     self.checkCurrentFileForChanges()
                     return
                 }
                 guard let document, self.documents.indices.contains(self.current),
-                      self.documents[self.current] === document, document.diskSnapshot == snapshot,
+                      self.documents[self.current] === document, document.url == url, document.diskSnapshot == snapshot,
                       self.window.isKeyWindow, let result else { return }
                 if result.state == .unchanged {
                     document.lastNotifiedDiskChange = nil
@@ -986,6 +1006,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 }
                 guard document.lastNotifiedDiskChange != result.signature else { return }
                 document.lastNotifiedDiskChange = result.signature
+                if let present = self.externalChangeHandler { present(document, url, result); return }
                 let alert = NSAlert()
                 alert.messageText = result.state == .missing ? "文件已从磁盘移除" : "文件已被其他程序修改"
                 alert.informativeText = "“\(url.lastPathComponent)”的编辑内容仍在当前标签中。"
@@ -994,6 +1015,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 if alert.runModal() == .alertSecondButtonReturn {
                     self.reloadDocument(nil)
                 }
+                DispatchQueue.main.async { [weak self] in self?.checkCurrentFileForChanges() }
             }
         }
     }
@@ -1102,7 +1124,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         refresh()
         scheduleRecovery()
     }
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { for i in documents.indices where !confirm(i) { return .terminateCancel }; saveSession(); recoveryTimer?.invalidate(); if recoveryDiscoveryEnabled { persistRecovery(documents: [], synchronous: true) }; return .terminateNow }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { for i in documents.indices where !confirm(i) { return .terminateCancel }; if fileMonitoringEnabled { fileWatcher.stop() }; saveSession(); recoveryTimer?.invalidate(); if recoveryDiscoveryEnabled { persistRecovery(documents: [], synchronous: true) }; return .terminateNow }
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
     func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); scheduleSyntax(editor: editor, document: documents[i]); scheduleMetrics(editor: editor, document: documents[i]); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh(); scheduleRecovery() }
     func scheduleMetrics(editor: NSTextView, document: Document) {
@@ -1175,7 +1197,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     func textViewDidChangeSelection(_ notification: Notification) { if let editor = notification.object as? NSTextView { highlightSQL(editor, allowValue: false) }; updateStatus() }
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) { for editor in editors { clearSQLHighlight(editor) }; updateStatus(); checkCurrentFileForChanges() }
-    func refresh() { for i in documents.indices { tabs.tabViewItem(at: i).label = documents[i].title }; updateStatus() }
+    func refresh() { for i in documents.indices { tabs.tabViewItem(at: i).label = documents[i].title }; updateStatus(); updateFileMonitoring() }
     func updateStatus() {
         guard documents.indices.contains(current), editors.indices.contains(current) else { return }
         let editor = editors[current], document = documents[current], text = editor.string as NSString, selected = editor.selectedRange()
