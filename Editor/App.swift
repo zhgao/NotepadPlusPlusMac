@@ -228,6 +228,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var editorFontSize: CGFloat = 13
     private var searchPanel: SearchPanel?
     private var filesSearchPanel: FilesSearchPanel?
+    var columnEditorPanel: ColumnEditorPanel?
+    var columnEditorPreferences: UserDefaults { viewPreferences }
     private var highlightGeneration = 0
     private let bracketWorker = LatestWorkQueue()
     private var bracketGeneration = 0
@@ -530,6 +532,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         comments.addItem(withTitle: "取消行注释", action: #selector(removeLineComment(_:)), keyEquivalent: "")
         comments.addItem(withTitle: "块注释", action: #selector(addBlockComment(_:)), keyEquivalent: "")
         comments.addItem(withTitle: "取消块注释", action: #selector(removeBlockComment(_:)), keyEquivalent: "")
+        let columnEditor = em.addItem(withTitle: "列编辑器…", action: #selector(showColumnEditor(_:)), keyEquivalent: "c")
+        columnEditor.keyEquivalentModifierMask = [.option, .shift, .command]
         let multiple = NSMenu(title: "多选区与列编辑")
         let multipleItem = NSMenuItem(title: multiple.title, action: nil, keyEquivalent: ""); multipleItem.submenu = multiple; em.addItem(multipleItem)
         let nextSelection = multiple.addItem(withTitle: "添加下一个相同文本选区", action: #selector(addNextSelection(_:)), keyEquivalent: "g"); nextSelection.keyEquivalentModifierMask = [.control, .command]
@@ -681,7 +685,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if editors.indices.contains(current), (editors[current] as? SQLTextView)?.multipleSelections != nil, unsupportedMultipleAction(menuItem.action) { return false }
 
-        if [#selector(deleteToLineStart(_:)), #selector(deleteToLineEnd(_:))].contains(menuItem.action) {
+        if [#selector(showColumnEditor(_:)), #selector(deleteToLineStart(_:)), #selector(deleteToLineEnd(_:))].contains(menuItem.action) {
             return editors.indices.contains(current) && editors[current].isEditable
         }
         if menuItem.action == #selector(performBlankOperation(_:)) {
