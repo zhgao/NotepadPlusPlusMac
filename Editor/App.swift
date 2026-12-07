@@ -339,7 +339,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let appearanceMenu = NSMenu(title: "外观")
         let appearanceItem = NSMenuItem(title: "外观", action: nil, keyEquivalent: "")
         for (index, choice) in EditorAppearance.allCases.enumerated() {
-            let item = NSMenuItem(title: choice.rawValue, action: #selector(setAppearance(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: choice.rawValue, action: #selector(chooseEditorAppearance(_:)), keyEquivalent: "")
             item.tag = index
             appearanceMenu.addItem(item)
         }
@@ -393,7 +393,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         autoIndentEnabled.toggle()
         viewPreferences.set(autoIndentEnabled, forKey: "editorAutoIndent")
     }
-    @objc func setAppearance(_ sender: NSMenuItem) {
+    @objc func chooseEditorAppearance(_ sender: NSMenuItem) {
         guard EditorAppearance.allCases.indices.contains(sender.tag) else { return }
         appearanceSetting = EditorAppearance.allCases[sender.tag]
         viewPreferences.set(appearanceSetting.rawValue, forKey: "editorAppearance")
@@ -417,7 +417,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(setAppearance(_:)), EditorAppearance.allCases.indices.contains(menuItem.tag) {
+        if menuItem.action == #selector(chooseEditorAppearance(_:)), EditorAppearance.allCases.indices.contains(menuItem.tag) {
             menuItem.state = appearanceSetting == EditorAppearance.allCases[menuItem.tag] ? .on : .off
         }
         if menuItem.action == #selector(undoEditing(_:)) {

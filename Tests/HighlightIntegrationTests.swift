@@ -30,20 +30,23 @@ import AppKit
         precondition(editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: value.location, effectiveRange: nil) != nil)
         delegate.toggleWhitespace(nil)
         precondition(editor.layoutManager?.showsInvisibleCharacters == false)
+        let oldDelegate = application.delegate
+        application.delegate = delegate
+        defer { application.delegate = oldDelegate }
         let oldAppearance = application.appearance
         defer { application.appearance = oldAppearance }
         let appearanceItem = NSMenuItem()
         appearanceItem.tag = 2
-        delegate.setAppearance(appearanceItem)
+        precondition(application.sendAction(#selector(App.chooseEditorAppearance(_:)), to: nil, from: appearanceItem))
         precondition(application.appearance?.name == .darkAqua)
         precondition(App(viewPreferences: defaults).appearanceSetting == .dark)
         precondition(editor.string == sql && editor.selectedRange() == oldSelection && document.dirty == oldDirty)
         precondition(editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: value.location, effectiveRange: nil) != nil)
         appearanceItem.tag = 1
-        delegate.setAppearance(appearanceItem)
+        precondition(application.sendAction(#selector(App.chooseEditorAppearance(_:)), to: nil, from: appearanceItem))
         precondition(application.appearance?.name == .aqua)
         appearanceItem.tag = 0
-        delegate.setAppearance(appearanceItem)
+        precondition(application.sendAction(#selector(App.chooseEditorAppearance(_:)), to: nil, from: appearanceItem))
         precondition(application.appearance == nil)
         // Switching to plain text invalidates queued syntax and leaves SQL backgrounds intact.
         document.language = .plain; delegate.scheduleSyntax(editor: editor, document: document)
