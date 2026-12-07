@@ -48,10 +48,10 @@ final class LineRuler: NSRulerView {
         document.bookmarks.toggle(line); needsDisplay = true
     }
     override func drawHashMarksAndLabels(in rect: NSRect) {
-        NSColor(calibratedWhite: 0.95, alpha: 1).setFill(); rect.fill()
+        NSColor.controlBackgroundColor.setFill(); rect.fill()
         guard let editor, let layout = editor.layoutManager, let container = editor.textContainer else { return }
         let text = editor.string as NSString
-        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: max(9, (editor.font?.pointSize ?? 13) - 2), weight: .regular), .foregroundColor: NSColor.darkGray]
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: max(9, (editor.font?.pointSize ?? 13) - 2), weight: .regular), .foregroundColor: NSColor.secondaryLabelColor]
         var index = 0, line = 1
         let offset = editor.textContainerOrigin.y - (scrollView?.contentView.bounds.origin.y ?? 0)
         while index < text.length {
@@ -96,6 +96,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var editors: [NSTextView] = []
     let status = NSTextField(labelWithString: "")
     var autoIndentEnabled = true
+    var appearanceSetting: EditorAppearance = .system
     var showsWhitespace = false
     var wrapsLines = false
     var sqlHighlightEnabled = true
@@ -136,6 +137,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if let size = savedSize?.doubleValue, size.isFinite {
             editorFontSize = CGFloat(min(40, max(8, size)))
         }
+        appearanceSetting = EditorAppearance(rawValue: viewPreferences.string(forKey: "editorAppearance") ?? "") ?? .system
         autoIndentEnabled = viewPreferences.object(forKey: "editorAutoIndent") == nil || viewPreferences.bool(forKey: "editorAutoIndent")
         showsWhitespace = viewPreferences.bool(forKey: "editorShowsWhitespace")
         wrapsLines = viewPreferences.bool(forKey: "editorWrapsLines")
@@ -145,6 +147,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.appearance = appearanceSetting.nativeAppearance
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Notepad++Mac"
         window.center()
@@ -333,6 +336,15 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         vm.addItem(withTitle: "缩小字体", action: #selector(zoomOut(_:)), keyEquivalent: "-")
         vm.addItem(withTitle: "恢复默认字号", action: #selector(resetZoom(_:)), keyEquivalent: "0")
         let settings = NSMenuItem(); bar.addItem(settings); let settingsMenu = NSMenu(title: "设置"); settings.submenu = settingsMenu
+        let appearanceMenu = NSMenu(title: "外观")
+        let appearanceItem = NSMenuItem(title: "外观", action: nil, keyEquivalent: "")
+        for (index, choice) in EditorAppearance.allCases.enumerated() {
+            let item = NSMenuItem(title: choice.rawValue, action: #selector(setAppearance(_:)), keyEquivalent: "")
+            item.tag = index
+            appearanceMenu.addItem(item)
+        }
+        appearanceItem.submenu = appearanceMenu
+        settingsMenu.addItem(appearanceItem)
         settingsMenu.addItem(withTitle: "自动缩进", action: #selector(toggleAutoIndent(_:)), keyEquivalent: "")
         settingsMenu.addItem(withTitle: "缩进设置…", action: #selector(configureIndentation(_:)), keyEquivalent: "")
         let sql = NSMenuItem(); bar.addItem(sql); let sm = NSMenu(title: "SQL"); sql.submenu = sm
@@ -381,6 +393,16 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         autoIndentEnabled.toggle()
         viewPreferences.set(autoIndentEnabled, forKey: "editorAutoIndent")
     }
+    @objc func setAppearance(_ sender: NSMenuItem) {
+        guard EditorAppearance.allCases.indices.contains(sender.tag) else { return }
+        appearanceSetting = EditorAppearance.allCases[sender.tag]
+        viewPreferences.set(appearanceSetting.rawValue, forKey: "editorAppearance")
+        NSApp.appearance = appearanceSetting.nativeAppearance
+        for editor in editors {
+            editor.needsDisplay = true
+            editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
+        }
+    }
     @objc func undoEditing(_ sender: Any?) {
         guard editors.indices.contains(current), editors[current].isEditable else { return }
         editors[current].undoManager?.undo()
@@ -395,6 +417,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(setAppearance(_:)), EditorAppearance.allCases.indices.contains(menuItem.tag) {
+            menuItem.state = appearanceSetting == EditorAppearance.allCases[menuItem.tag] ? .on : .off
+        }
         if menuItem.action == #selector(undoEditing(_:)) {
             return editors.indices.contains(current) && editors[current].isEditable && editors[current].undoManager?.canUndo == true
         }
@@ -613,6 +638,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             return true
         }
         editor.onPlainTab = { [weak self, weak editor] in guard let self, let editor, self.indentationSettings.useSpaces else { return false }; let count = self.indentationSettings.spacesToNextStop(in: editor.string as NSString, at: editor.selectedRange().location); editor.insertText(String(repeating: " ", count: count), replacementRange: editor.selectedRange()); return true }
+        editor.textColor = .textColor; editor.backgroundColor = .textBackgroundColor; editor.insertionPointColor = .textColor
         editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular); editor.isVerticallyResizable = true; editor.isHorizontallyResizable = true; editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); editor.textContainer?.widthTracksTextView = false
         editor.allowsUndo = true; editor.usesFindBar = true; editor.delegate = self; scroll.documentView = editor; editors.append(editor)
         applyIndentationStyle(to: editor)
