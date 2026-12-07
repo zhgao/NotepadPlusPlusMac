@@ -78,6 +78,19 @@ import AppKit
         precondition(editor.string == priorText && editor.selectedRange() == priorSelection && delegate.documents[0].dirty == priorDirty)
         delegate.invertBookmarks(nil)
         precondition(delegate.documents[0].bookmarks.lines.isEmpty)
-        print("Indentation, case conversion and bookmark operations AppKit tests passed")
+        editor.string = "select value"
+        editor.setSelectedRange(NSRange(location: 0, length: 6))
+        let dirtyBeforeReadOnly = delegate.documents[0].dirty
+        delegate.toggleReadOnly(nil)
+        precondition(!editor.isEditable)
+        delegate.uppercaseSelection(nil)
+        delegate.indentLines(nil)
+        delegate.deleteLines(nil)
+        editor.insertText("changed", replacementRange: editor.selectedRange())
+        precondition(editor.string == "select value" && delegate.documents[0].dirty == dirtyBeforeReadOnly)
+        delegate.toggleReadOnly(nil)
+        delegate.uppercaseSelection(nil)
+        precondition(editor.string == "SELECT value")
+        print("Indentation, case conversion, bookmarks and read-only protection AppKit tests passed")
     }
 }

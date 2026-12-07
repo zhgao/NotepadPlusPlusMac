@@ -5,6 +5,10 @@ final class SQLTextView: NSTextView {
     var onIndent: ((Bool) -> Void)?
     var onNewline: (() -> Bool)?
     var onPlainTab: (() -> Bool)?
+    override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        guard isEditable else { return false }
+        return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+    }
     override func mouseDown(with event: NSEvent) { super.mouseDown(with: event); if event.clickCount == 2 { onDoubleClick?() } }
     override func insertTab(_ sender: Any?) { if selectedRange().length > 0, let onIndent { onIndent(false) } else if onPlainTab?() != true { super.insertTab(sender) } }
     override func insertNewline(_ sender: Any?) {
@@ -322,6 +326,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         vm.addItem(withTitle: "上一个标签", action: #selector(previousTab(_:)), keyEquivalent: "{")
         vm.addItem(withTitle: "标签向左移动", action: #selector(moveTabLeft(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "标签向右移动", action: #selector(moveTabRight(_:)), keyEquivalent: "")
+        vm.addItem(withTitle: "只读编辑模式", action: #selector(toggleReadOnly(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "显示空白字符", action: #selector(toggleWhitespace(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "自动换行", action: #selector(toggleWrap(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "放大字体", action: #selector(zoomIn(_:)), keyEquivalent: "+")
@@ -376,7 +381,15 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         autoIndentEnabled.toggle()
         viewPreferences.set(autoIndentEnabled, forKey: "editorAutoIndent")
     }
+    @objc func toggleReadOnly(_ sender: Any?) {
+        guard editors.indices.contains(current) else { return }
+        editors[current].isEditable.toggle()
+        updateStatus()
+    }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleReadOnly(_:)), editors.indices.contains(current) {
+            menuItem.state = editors[current].isEditable ? .off : .on
+        }
         if menuItem.action == #selector(copyBookmarkedLines(_:)) {
             return documents.indices.contains(current) && !documents[current].bookmarks.lines.isEmpty
         }
@@ -865,12 +878,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     func updateStatus() {
         guard documents.indices.contains(current), editors.indices.contains(current) else { return }
         let editor = editors[current], document = documents[current], text = editor.string as NSString, selected = editor.selectedRange()
+        let mode = editor.isEditable ? "INS" : "只读"
         guard let metrics = document.metrics, metrics.length == text.length else {
-            status.stringValue = "  \(document.language.rawValue)       |       长度：\(text.length)    行列统计中…       |       \(TextFileCodec.label(document.format))"
+            status.stringValue = "  \(document.language.rawValue)       |       长度：\(text.length)    行列统计中…       |       \(TextFileCodec.label(document.format))       |       \(mode)"
             return
         }
         let pos = metrics.position(in: text, offset: selected.location)
-        status.stringValue = "  \(document.language.rawValue)       |       长度：\(text.length)    行数：\(metrics.starts.count)       |       行：\(pos.line)    列：\(pos.column)    选中：\(selected.length)       |       \(metrics.lineEnding)       |       \(TextFileCodec.label(document.format))       |       INS"
+        status.stringValue = "  \(document.language.rawValue)       |       长度：\(text.length)    行数：\(metrics.starts.count)       |       行：\(pos.line)    列：\(pos.column)    选中：\(selected.length)       |       \(metrics.lineEnding)       |       \(TextFileCodec.label(document.format))       |       \(mode)"
     }
 }
 
