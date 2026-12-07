@@ -63,22 +63,22 @@ struct Bookmarks {
         guard !positions.isEmpty else { return }
         let before = TextMetrics(old), after = TextMetrics(result)
         let replacementMetrics = changes.map { TextMetrics($0.replacement) }
+        var deltas = [0]
+        for change in changes { deltas.append(deltas.last! + change.replacement.utf16.count - change.range.length) }
         for (id, line) in positions {
             guard before.starts.indices.contains(line) else { positions.removeValue(forKey: id); continue }
             let offset = before.starts[line]
-            var delta = 0, target: Int?
-            for (index, change) in changes.enumerated() {
-                if offset < change.range.location { break }
-                if offset < NSMaxRange(change.range) {
-                    let relative = min(max(0, line - (before.lineNumber(at: change.range.location) - 1)), replacementMetrics[index].starts.count - 1)
-                    target = change.range.location + delta + replacementMetrics[index].starts[relative]
-                    break
-                }
-                delta += change.replacement.utf16.count - change.range.length
-            }
-            positions[id] = after.lineNumber(at: target ?? (offset + delta)) - 1
+            var low = 0, high = changes.count
+            while low < high { let mid = low + (high - low) / 2; if changes[mid].range.location <= offset { low = mid + 1 } else { high = mid } }
+            let index = low - 1, target: Int
+            if index >= 0 && offset < NSMaxRange(changes[index].range) {
+                let relative = min(max(0, line - (before.lineNumber(at: changes[index].range.location) - 1)), replacementMetrics[index].starts.count - 1)
+                target = changes[index].range.location + deltas[index] + replacementMetrics[index].starts[relative]
+            } else { target = offset + deltas[low] }
+            positions[id] = after.lineNumber(at: target) - 1
         }
     }
+
     // Kept separate so tests can compare the fast path against the full mapping.
     mutating func remap(old: String, range: NSRange, replacement: String) {
         let text = old as NSString

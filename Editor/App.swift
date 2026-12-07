@@ -142,6 +142,15 @@ final class SQLTextView: NSTextView {
 final class LineRuler: NSRulerView {
     weak var editor: NSTextView?
     weak var document: Document?
+    var bookmarkMenu: (() -> NSMenu?)?
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        guard point.x >= 0 && point.x < 16, let line = line(at: point.y), let editor else { return nil }
+        let starts = TextMetrics(editor.string).starts
+        guard starts.indices.contains(line) else { return nil }
+        editor.setSelectedRange(NSRange(location: starts[line], length: 0)); editor.window?.makeFirstResponder(editor)
+        return bookmarkMenu?()
+    }
     init(scrollView: NSScrollView, editor: NSTextView) {
         self.editor = editor
         super.init(scrollView: scrollView, orientation: .verticalRuler)
@@ -228,6 +237,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var editorFontSize: CGFloat = 13
     private var searchPanel: SearchPanel?
     private var filesSearchPanel: FilesSearchPanel?
+    let bookmarkLineWorker = LatestWorkQueue()
+    var bookmarkLineGeneration = 0
+    var bookmarkLineCancellation: SearchCancellation?
+    var pendingBookmarkLineOperation: Int?
+    var bookmarkPasteboard = NSPasteboard.general
     var columnEditorPanel: ColumnEditorPanel?
     var columnEditorPreferences: UserDefaults { viewPreferences }
     private var highlightGeneration = 0
@@ -577,12 +591,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             item.tag = operation.rawValue
             if operation.removesLines { lineMenu.addItem(item) } else { blankMenu.addItem(item) }
         }
-        em.addItem(withTitle: "切换书签", action: #selector(toggleBookmark(_:)), keyEquivalent: "")
-        em.addItem(withTitle: "下一个书签", action: #selector(nextBookmark(_:)), keyEquivalent: "")
-        em.addItem(withTitle: "上一个书签", action: #selector(previousBookmark(_:)), keyEquivalent: "")
-        em.addItem(withTitle: "复制书签行", action: #selector(copyBookmarkedLines(_:)), keyEquivalent: "")
-        em.addItem(withTitle: "反转书签", action: #selector(invertBookmarks(_:)), keyEquivalent: "")
-        em.addItem(withTitle: "清除所有书签", action: #selector(clearBookmarks(_:)), keyEquivalent: "")
+        let bookmarksMenu = makeBookmarkMenu()
+        let bookmarksItem = NSMenuItem(title: "书签", action: nil, keyEquivalent: ""); bookmarksItem.submenu = bookmarksMenu; em.addItem(bookmarksItem)
         em.addItem(withTitle: "增加缩进", action: #selector(indentLines(_:)), keyEquivalent: "]")
         em.addItem(withTitle: "减少缩进", action: #selector(unindentLines(_:)), keyEquivalent: "[")
         for (title, action, key) in [("向上移动行", #selector(moveLinesUp(_:)), NSUpArrowFunctionKey), ("向下移动行", #selector(moveLinesDown(_:)), NSDownArrowFunctionKey)] {
@@ -709,9 +719,12 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if menuItem.action == #selector(toggleReadOnly(_:)), editors.indices.contains(current) {
             menuItem.state = editors[current].isEditable ? .off : .on
         }
-        if menuItem.action == #selector(copyBookmarkedLines(_:)) {
-            return documents.indices.contains(current) && !documents[current].bookmarks.lines.isEmpty
+        if menuItem.action == #selector(cancelBookmarkLineOperation(_:)) { return pendingBookmarkLineOperation != nil }
+        if menuItem.action == #selector(copyBookmarkedLines(_:)) { return documents.indices.contains(current) && !documents[current].bookmarks.lines.isEmpty }
+        if [#selector(cutBookmarkedLines(_:)), #selector(removeBookmarkedLines(_:)), #selector(pasteBookmarkedLines(_:))].contains(menuItem.action) {
+            return documents.indices.contains(current) && editors[current].isEditable && !documents[current].bookmarks.lines.isEmpty && (menuItem.action != #selector(pasteBookmarkedLines(_:)) || bookmarkPasteboard.availableType(from: [.string]) != nil)
         }
+        if menuItem.action == #selector(removeUnbookmarkedLines(_:)) { return editors.indices.contains(current) && editors[current].isEditable }
         if [#selector(convertSelectedCase(_:)), #selector(uppercaseSelection(_:)), #selector(lowercaseSelection(_:))].contains(menuItem.action) {
             return editors.indices.contains(current) && editors[current].isEditable && (editors[current] as? SQLTextView)?.hasMultipleSelectedText == true && (menuItem.action != #selector(convertSelectedCase(_:)) || CaseConversion.Mode(rawValue: menuItem.tag) != nil)
         }
@@ -906,12 +919,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     @objc func joinLines(_ sender: Any?) { guard editors.indices.contains(current), allowSingleSelectionCommand(editors[current]) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.join(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func toggleBookmark(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; let line = TextMetrics(editor.string).lineNumber(at: editor.selectedRange().location) - 1; documents[current].bookmarks.toggle(line); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true }
-    @objc func copyBookmarkedLines(_ sender: Any?) {
-        guard editors.indices.contains(current), !documents[current].bookmarks.lines.isEmpty else { return }
-        let value = documents[current].bookmarks.copiedLines(in: editors[current].string)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-    }
+    @objc func copyBookmarkedLines(_ sender: Any?) { applyBookmarkLineOperation(.copy) }
     @objc func invertBookmarks(_ sender: Any?) {
         guard editors.indices.contains(current) else { return }
         documents[current].bookmarks.invert(in: editors[current].string)
@@ -1101,7 +1109,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.allowsUndo = true; editor.usesFindBar = true; editor.delegate = self; scroll.documentView = editor; editors.append(editor)
         applyIndentationStyle(to: editor)
         editor.layoutManager?.showsInvisibleCharacters = showsWhitespace
-        let ruler = LineRuler(scrollView: scroll, editor: editor); ruler.document = doc; scroll.verticalRulerView = ruler; scroll.hasVerticalRuler = true; scroll.rulersVisible = true
+        let ruler = LineRuler(scrollView: scroll, editor: editor); ruler.document = doc; ruler.bookmarkMenu = { [weak self] in self?.makeBookmarkMenu() }; scroll.verticalRulerView = ruler; scroll.hasVerticalRuler = true; scroll.rulersVisible = true
         if wrapsLines { applyWrap(to: editor) }
         let item = NSTabViewItem(identifier: doc); item.label = doc.title; item.view = scroll; tabs.addTabViewItem(item); tabs.selectTabViewItem(item); window.makeFirstResponder(editor); updateStatus()
     }

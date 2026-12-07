@@ -12,6 +12,8 @@ extension SQLTextView {
         let afterBookmarks: [UUID: Int]
         let changes: [MultiSelection.Change]
         let inverse: [MultiSelection.Change]
+        let managedBookmarkIDs: Set<UUID>
+        let actionName: String
     }
     var editingSelections: [MultiSelection.Selection] { multipleSelections ?? [MultiSelection.Selection(selectedRange())] }
     func setEditingSelections(_ selections: [MultiSelection.Selection]) {
@@ -42,38 +44,48 @@ extension SQLTextView {
         guard isEditable, let selections = multipleSelections, let plan = MultiSelection.deleting(string, selections: selections, backwards: backwards) else { return }
         applyMultiple(plan, beforeSelections: selections)
     }
-    func applyMultiple(_ plan: MultiSelection.Plan, beforeSelections: [MultiSelection.Selection]) {
-        guard isEditable else { return }
-        if plan.changes.isEmpty { setEditingSelections(plan.selections); return }
-        let original = string, oldSpan = (original as NSString).substring(with: plan.range), oldMarks = captureMultiBookmarks?() ?? [:]
+    @discardableResult func applyMultiple(_ plan: MultiSelection.Plan, beforeSelections: [MultiSelection.Selection], removingBookmarks: Set<UUID> = [], bookmarkUpdates: [UUID: Int] = [:], actionName: String = "多选区编辑") -> Bool {
+        guard isEditable else { return false }
+        let oldMarks = captureMultiBookmarks?() ?? [:]
+        let managed = removingBookmarks.union(bookmarkUpdates.keys).intersection(oldMarks.keys)
+        if plan.changes.isEmpty && managed.isEmpty { setEditingSelections(plan.selections); return true }
+        let original = string, oldSpan = (original as NSString).substring(with: plan.range)
         breakUndoCoalescing()
-        guard performMultipleChange(range: plan.range, replacement: plan.replacement, changes: plan.changes, selections: plan.selections, bookmarks: nil) else { return }
-        let record = MultiEditRecord(range: plan.range, before: oldSpan, after: plan.replacement, beforeSelections: beforeSelections, afterSelections: plan.selections, beforeBookmarks: oldMarks, afterBookmarks: captureMultiBookmarks?() ?? [:], changes: plan.changes, inverse: plan.inverse)
+        guard performMultipleChange(range: plan.range, replacement: plan.replacement, changes: plan.changes, selections: plan.selections, bookmarks: managed.isEmpty ? nil : bookmarkUpdates, managed: managed) else { return false }
+        let record = MultiEditRecord(range: plan.range, before: oldSpan, after: plan.replacement, beforeSelections: beforeSelections, afterSelections: plan.selections, beforeBookmarks: oldMarks, afterBookmarks: captureMultiBookmarks?() ?? [:], changes: plan.changes, inverse: plan.inverse, managedBookmarkIDs: managed, actionName: actionName)
         undoManager?.registerUndo(withTarget: self) { view in view.replayMultiple(record, forwards: false) }
-        undoManager?.setActionName("多选区编辑")
+        undoManager?.setActionName(actionName)
         breakUndoCoalescing()
+        return true
     }
     private func replayMultiple(_ record: MultiEditRecord, forwards: Bool) {
         guard isEditable else { return }
         let range = NSRange(location: record.range.location, length: forwards ? record.before.utf16.count : record.after.utf16.count)
         guard NSMaxRange(range) <= (string as NSString).length else { return }
-        guard performMultipleChange(range: range, replacement: forwards ? record.after : record.before, changes: forwards ? record.changes : record.inverse, selections: forwards ? record.afterSelections : record.beforeSelections, bookmarks: forwards ? record.afterBookmarks : record.beforeBookmarks) else { return }
+        guard performMultipleChange(range: range, replacement: forwards ? record.after : record.before, changes: forwards ? record.changes : record.inverse, selections: forwards ? record.afterSelections : record.beforeSelections, bookmarks: forwards ? record.afterBookmarks : record.beforeBookmarks, managed: record.managedBookmarkIDs) else { return }
         undoManager?.registerUndo(withTarget: self) { view in view.replayMultiple(record, forwards: !forwards) }
+        undoManager?.setActionName(record.actionName)
     }
-    private func performMultipleChange(range: NSRange, replacement: String, changes: [MultiSelection.Change], selections: [MultiSelection.Selection], bookmarks: [UUID: Int]?) -> Bool {
+    private func performMultipleChange(range: NSRange, replacement: String, changes: [MultiSelection.Change], selections: [MultiSelection.Selection], bookmarks: [UUID: Int]?, managed: Set<UUID> = []) -> Bool {
         let original = string, liveMarks = captureMultiBookmarks?() ?? [:]
         undoManager?.disableUndoRegistration()
         defer { undoManager?.enableUndoRegistration() }
         updatingMultipleSelections = true
         defer { updatingMultipleSelections = false }
-        guard shouldChangeText(in: range, replacementString: replacement), let storage = textStorage else { restoreMultiBookmarks?(liveMarks); return false }
-        storage.replaceCharacters(in: range, with: replacement)
-        didChangeText()
-        restoreMultiBookmarks?(liveMarks)
-        remapMultiBookmarks?(original, changes, string)
+        let textChanged = !(original as NSString).substring(with: range).utf16.elementsEqual(replacement.utf16)
+        if textChanged {
+            guard shouldChangeText(in: range, replacementString: replacement), let storage = textStorage else { restoreMultiBookmarks?(liveMarks); return false }
+            storage.replaceCharacters(in: range, with: replacement)
+            didChangeText()
+        }
+        var forMapping = liveMarks
+        if let bookmarks { for id in managed where bookmarks[id] == nil { forMapping.removeValue(forKey: id) } }
+        restoreMultiBookmarks?(forMapping)
+        if textChanged { remapMultiBookmarks?(original, changes, string) }
         if let bookmarks {
             var mapped = captureMultiBookmarks?() ?? [:]
             for (id, line) in bookmarks where mapped[id] != nil { mapped[id] = line }
+            for id in managed { mapped[id] = bookmarks[id] }
             restoreMultiBookmarks?(mapped)
         }
         setEditingSelections(selections)
