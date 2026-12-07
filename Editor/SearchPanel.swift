@@ -1,7 +1,7 @@
 import AppKit
 
 final class SearchPanel: NSObject, NSWindowDelegate {
-    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 280), styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 320), styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
     private let query = NSTextField()
     private let replacement = NSTextField()
     private let regex = NSButton(checkboxWithTitle: "正则表达式", target: nil, action: nil)
@@ -22,6 +22,9 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     var currentDocumentID: () -> UUID? = { nil }
     var openResult: (BufferSearch.Hit, SearchCancellation, @escaping (Bool) -> Void) -> Void = { _, _, done in done(false) }
     private var bufferResults: BufferSearchResultsPanel?
+    var replacementDocuments: () -> [BufferReplacement.Document] = { [] }
+    var applyReplacements: (BufferReplacement.Plan) -> BufferReplacement.ApplyResult = { _ in .stale }
+    var confirmReplacements: ((BufferReplacement.Plan) -> Bool)?
 
     init(editor: @escaping () -> NSTextView?) {
         self.editor = editor
@@ -44,6 +47,10 @@ final class SearchPanel: NSObject, NSWindowDelegate {
             NSButton(title: "取消跨标签搜索", target: self, action: #selector(cancelAcross(_:)))
         ]))
         stack.addArrangedSubview(NSStackView(views: [
+            NSButton(title: "在所有打开文档中全部替换…", target: self, action: #selector(replaceAllOpen(_:))),
+            NSButton(title: "取消替换准备", target: self, action: #selector(cancelOpenReplacement(_:)))
+        ]))
+        stack.addArrangedSubview(NSStackView(views: [
             NSButton(title: "在当前文档中查找全部", target: self, action: #selector(findAllCurrent(_:))),
             NSButton(title: "在所有打开文档中查找全部", target: self, action: #selector(findAllOpen(_:)))
         ]))
@@ -52,6 +59,45 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     }
     func show() { panel.center(); panel.makeKeyAndOrderFront(nil); panel.makeFirstResponder(query) }
     private var options: SearchOptions { SearchOptions(regex: regex.state == .on, caseSensitive: caseSensitive.state == .on, wholeWord: wholeWord.state == .on) }
+    @objc private func cancelOpenReplacement(_ sender: Any?) {
+        invalidateAcross(); message.stringValue = "跨文档替换准备已取消"
+    }
+    @objc private func replaceAllOpen(_ sender: Any?) {
+        invalidateAcross()
+        let documents = replacementDocuments(), term = query.stringValue, value = replacement.stringValue, settings = options
+        let cancellation = SearchCancellation(); acrossCancellation = cancellation
+        let run = acrossGeneration
+        message.stringValue = "正在准备跨文档替换…"
+        acrossWorker.submit(after: 0) { [weak self] in
+            let result = Result { try BufferReplacement.prepare(documents, query: term, replacement: value, options: settings, cancellation: cancellation) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.acrossGeneration == run else { return }
+                guard self.query.stringValue == term, self.replacement.stringValue == value,
+                      self.options.regex == settings.regex, self.options.caseSensitive == settings.caseSensitive,
+                      self.options.wholeWord == settings.wholeWord else { self.message.stringValue = "替换条件已改变，请重新准备"; return }
+                switch result {
+                case .failure(let error): self.message.stringValue = error.localizedDescription
+                case .success(let plan):
+                    guard BufferReplacement.isCurrent(plan, documents: self.replacementDocuments()) else { self.message.stringValue = "文档或只读状态已改变，未应用替换"; return }
+                    guard !plan.edits.isEmpty else { self.message.stringValue = "没有需要修改的匹配项；跳过 \(plan.skippedReadOnly) 个只读标签"; return }
+                    let accepted: Bool
+                    if let confirm = self.confirmReplacements { accepted = confirm(plan) }
+                    else {
+                        let alert = NSAlert(); alert.messageText = "在所有打开文档中全部替换？"
+                        alert.informativeText = "将修改 \(plan.edits.count) 个文档中的 \(plan.count) 处匹配，跳过 \(plan.skippedReadOnly) 个只读标签。\n更改留在编辑器中，不会自动保存到磁盘。可在每个标签中分别撤销。"
+                        alert.addButton(withTitle: "替换"); alert.addButton(withTitle: "取消")
+                        accepted = alert.runModal() == .alertFirstButtonReturn
+                    }
+                    guard accepted, self.acrossGeneration == run, !cancellation.isCancelled else { self.message.stringValue = "替换已取消，未更改任何文档"; return }
+                    switch self.applyReplacements(plan) {
+                    case .applied: self.lastZero = nil; self.message.stringValue = "已在 \(plan.edits.count) 个文档替换 \(plan.count) 处；跳过 \(plan.skippedReadOnly) 个只读标签"
+                    case .stale: self.message.stringValue = "文档或只读状态已改变，未应用替换"
+                    case .refused(let count): self.message.stringValue = "编辑器拒绝继续替换；已修改 \(count) 个文档，可逐个撤销"
+                    }
+                }
+            }
+        }
+    }
     @objc private func findAllOpen(_ sender: Any?) {
         showBufferResults(onlyDocument: nil)
     }

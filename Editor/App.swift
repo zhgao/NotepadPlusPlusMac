@@ -1,6 +1,8 @@
 import AppKit
 
 final class SQLTextView: NSTextView {
+    private let documentUndoManager = UndoManager()
+    override var undoManager: UndoManager? { documentUndoManager }
     var onDoubleClick: (() -> Void)?
     var onIndent: ((Bool) -> Void)?
     var onNewline: (() -> Bool)?
@@ -279,6 +281,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
         }
         searchPanel?.allEditors = { [weak self] in self?.editors ?? [] }
+        searchPanel?.replacementDocuments = { [weak self] in self?.replacementSnapshots() ?? [] }
+        searchPanel?.applyReplacements = { [weak self] plan in self?.applyReplacementPlan(plan) ?? .stale }
         searchPanel?.currentDocumentID = { [weak self] in
             guard let self, self.documents.indices.contains(self.current) else { return nil }
             return self.documents[self.current].id
@@ -297,6 +301,33 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             self.tabs.selectTabViewItem(at: index)
         }
         searchPanel?.show()
+    }
+    func replacementSnapshots() -> [BufferReplacement.Document] {
+        documents.enumerated().map { index, document in
+            BufferReplacement.Document(id: document.id, text: editors[index].string, editable: editors[index].isEditable)
+        }
+    }
+    func applyReplacementPlan(_ plan: BufferReplacement.Plan) -> BufferReplacement.ApplyResult {
+        guard BufferReplacement.isCurrent(plan, documents: replacementSnapshots()) else { return .stale }
+        var targets: [(NSTextView, BufferReplacement.Edit)] = []
+        for edit in plan.edits {
+            guard let index = documents.firstIndex(where: { $0.id == edit.documentID }), editors[index].isEditable,
+                  editors[index].delegate === self, editors[index] is SQLTextView,
+                  editors[index].string.utf8.elementsEqual(edit.original.utf8) else { return .stale }
+            targets.append((editors[index], edit))
+        }
+        var applied = 0
+        for (editor, edit) in targets {
+            let range = NSRange(location: 0, length: (edit.original as NSString).length)
+            editor.breakUndoCoalescing()
+            guard editor.shouldChangeText(in: range, replacementString: edit.replacement), let storage = editor.textStorage else { return .refused(appliedDocuments: applied) }
+            storage.replaceCharacters(in: range, with: edit.replacement); editor.didChangeText()
+            editor.setSelectedRange(NSRange(location: min(editor.selectedRange().location, (edit.replacement as NSString).length), length: 0))
+            editor.undoManager?.setActionName("跨文档全部替换")
+            editor.breakUndoCoalescing()
+            applied += 1
+        }
+        return .applied
     }
     func openBufferSearchHit(_ hit: BufferSearch.Hit, cancellation: SearchCancellation = SearchCancellation(), completion: @escaping (Bool) -> Void) {
         searchNavigationGeneration += 1
