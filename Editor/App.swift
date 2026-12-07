@@ -106,6 +106,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     private var searchPanel: SearchPanel?
     private var filesSearchPanel: FilesSearchPanel?
     private var highlightGeneration = 0
+    private let bracketWorker = LatestWorkQueue()
+    private var bracketGeneration = 0
     private let sqlWorker = LatestWorkQueue()
     private let recoveryQueue = DispatchQueue(label: "notepadmac.recovery")
     private let recoveryID = UUID().uuidString
@@ -307,6 +309,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "查找与替换", action: #selector(showFind(_:)), keyEquivalent: "f")
         em.addItem(withTitle: "高级查找与正则替换…", action: #selector(showAdvancedFind(_:)), keyEquivalent: "h")
         em.addItem(withTitle: "在文件夹中查找…", action: #selector(showFilesSearch(_:)), keyEquivalent: "F")
+        em.addItem(withTitle: "跳转到匹配括号", action: #selector(goToMatchingBracket(_:)), keyEquivalent: "b")
         em.addItem(withTitle: "跳转到行…", action: #selector(goToLine(_:)), keyEquivalent: "l")
         em.addItem(withTitle: "复制行", action: #selector(duplicateLines(_:)), keyEquivalent: "d")
         em.addItem(withTitle: "删除行", action: #selector(deleteLines(_:)), keyEquivalent: "K")
@@ -612,6 +615,26 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func unindentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: true, spacesPerTab: indentationSettings.width, useSpaces: indentationSettings.useSpaces), to: editor) }
     @objc func moveLinesUp(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: true), to: editor) }
     @objc func moveLinesDown(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: false), to: editor) }
+    @objc func goToMatchingBracket(_ sender: Any?) {
+        guard editors.indices.contains(current) else { return }
+        let editor = editors[current], text = editor.string, selection = editor.selectedRange()
+        let language = documents[current].language
+        bracketGeneration += 1
+        let generation = bracketGeneration
+        bracketWorker.submit(after: 0) { [weak self, weak editor] in
+            let match = BracketMatching.match(in: text, at: selection.location, language: language)
+            DispatchQueue.main.async { [weak self, weak editor] in
+                guard let self, let editor, self.bracketGeneration == generation,
+                      self.editors.indices.contains(self.current), self.editors[self.current] === editor,
+                      editor.string == text, editor.selectedRange() == selection,
+                      self.documents[self.current].language == language else { return }
+                guard let match else { self.status.stringValue = "没有匹配的括号"; return }
+                editor.setSelectedRange(match)
+                editor.scrollRangeToVisible(match)
+                self.window.makeFirstResponder(editor)
+            }
+        }
+    }
     @objc func goToLine(_ sender: Any?) {
         guard !editors.isEmpty else { return }
         let editor = editors[current], text = editor.string as NSString

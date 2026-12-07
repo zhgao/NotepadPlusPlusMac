@@ -29,6 +29,16 @@ import AppKit
         editor.isEditable = true
         application.sendAction(#selector(App.redoEditing(_:)), to: delegate, from: nil)
         precondition(editor.string == "original edited")
-        print("Read-only undo and redo protection passed")
+        editor.string = "f(')')"
+        editor.setSelectedRange(NSRange(location: 1, length: 0))
+        delegate.documents[0].language = .python
+        editor.isEditable = false
+        delegate.goToMatchingBracket(nil)
+        let deadline = Date().addingTimeInterval(2)
+        while editor.selectedRange() != NSRange(location: 5, length: 1) && Date() < deadline {
+            _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        precondition(editor.selectedRange() == NSRange(location: 5, length: 1) && editor.string == "f(')')" && !editor.isEditable)
+        print("Read-only undo protection and bracket navigation passed")
     }
 }
