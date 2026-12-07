@@ -89,7 +89,7 @@ final class Document {
     var title: String { (url?.lastPathComponent ?? "未命名") + (dirty ? " •" : "") }
 }
 
-final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewDelegate, NSWindowDelegate, NSMenuItemValidation {
+final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewDelegate, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
     var window: NSWindow!
     let tabs = DocumentTabView()
     var documents: [Document] = []
@@ -126,6 +126,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     var current: Int { guard let item = tabs.selectedTabViewItem else { return 0 }; return max(0, tabs.indexOfTabViewItem(item)) }
 
+    var recentFilesStore: RecentFilesStore?
+    private var restoringSession = false
     private var externalCheckRunning = false
     private let viewPreferences: UserDefaults
 
@@ -150,6 +152,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = appearanceSetting.nativeAppearance
+        if sessionPersistenceEnabled { recentFilesStore = RecentFilesStore(defaults: viewPreferences) }
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Notepad++Mac"
         window.center()
@@ -183,6 +186,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if recoveryDiscoveryEnabled { startRecoveryDiscovery() }
     }
     func restoreSavedSession() {
+        restoringSession = true
+        defer { restoringSession = false }
         guard let directory = sessionDirectoryOverride ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("NotepadPlusPlusMac", isDirectory: true) else { return }
         do { sessionStore = try SessionStore(directory: directory) }
         catch {
@@ -296,6 +301,12 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         appMenu.addItem(withTitle: "退出 Notepad++Mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = NSMenuItem(); bar.addItem(file); let menu = NSMenu(title: "文件"); file.submenu = menu
         for (title, action, key) in [("新建", #selector(newDocument(_:)), "n"), ("打开…", #selector(openDocument(_:)), "o"), ("保存", #selector(saveDocument(_:)), "s"), ("全部保存", #selector(saveAll(_:)), ""), ("另存为…", #selector(saveAs(_:)), "S"), ("关闭标签", #selector(closeTab(_:)), "w")] { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        let recentItem = NSMenuItem(title: "最近打开的文件", action: nil, keyEquivalent: "")
+        let recentMenu = NSMenu(title: "最近打开的文件")
+        recentMenu.identifier = NSUserInterfaceItemIdentifier("recentFiles")
+        recentMenu.delegate = self
+        recentItem.submenu = recentMenu
+        menu.addItem(recentItem)
         menu.addItem(withTitle: "从磁盘重新载入", action: #selector(reloadDocument(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "打印…", action: #selector(printDocument(_:)), keyEquivalent: "p")
         menu.addItem(withTitle: "关闭其他标签", action: #selector(closeOtherTabs(_:)), keyEquivalent: "")
@@ -568,6 +579,34 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func resetZoom(_ sender: Any?) { setEditorFontSize(13) }
     @objc func duplicateLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.duplicate(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func deleteLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.delete(editor.string, selection: editor.selectedRange()), to: editor) }
+    func menuWillOpen(_ menu: NSMenu) {
+        guard menu.identifier?.rawValue == "recentFiles" else { return }
+        menu.removeAllItems()
+        let paths = recentFilesStore?.paths ?? []
+        if paths.isEmpty {
+            let item = NSMenuItem(title: "没有最近文件", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        }
+        for path in paths {
+            let item = NSMenuItem(title: path, action: #selector(openRecentFile(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = path
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let clear = NSMenuItem(title: "清空最近文件列表", action: #selector(clearRecentFileHistory(_:)), keyEquivalent: "")
+        clear.target = self
+        menu.addItem(clear)
+    }
+    @objc func openRecentFile(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        openFiles([URL(fileURLWithPath: path)])
+    }
+    @objc func clearRecentFileHistory(_ sender: Any?) { recentFilesStore?.clear() }
+    private func noteRecentFile(_ url: URL) {
+        if !restoringSession { recentFilesStore?.note(url) }
+    }
     @objc func trimTrailingWhitespace(_ sender: Any?) {
         guard editors.indices.contains(current) else { return }
         let editor = editors[current]
@@ -687,13 +726,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 guard url.isFileURL else { throw NSError(domain: "NoteMac", code: 3, userInfo: [NSLocalizedDescriptionKey: "只支持打开本地文件。"]) }
                 let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
                 if let index = documents.firstIndex(where: { $0.diskTargetURL == canonical }) {
-                    tabs.selectTabViewItem(at: index); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(editors[index]); continue
+                    tabs.selectTabViewItem(at: index); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(editors[index]); noteRecentFile(url); continue
                 }
                 let properties = try canonical.resourceValues(forKeys: [.isRegularFileKey])
                 guard properties.isRegularFile == true else { throw NSError(domain: "NoteMac", code: 4, userInfo: [NSLocalizedDescriptionKey: "请选择普通文本文件。"] ) }
                 let data = try Data(contentsOf: canonical)
                 guard let pair = TextFileCodec.decode(data) else { throw NSError(domain: "NoteMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法识别文件编码"]) }
-                newDocument(nil); let doc = documents[current]; doc.url = url; doc.diskTargetURL = canonical; doc.format = pair.1; doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url); editors[current].string = pair.0; scheduleSyntax(editor: editors[current], document: doc); scheduleMetrics(editor: editors[current], document: doc); refresh()
+                newDocument(nil); let doc = documents[current]; doc.url = url; doc.diskTargetURL = canonical; doc.format = pair.1; doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url); noteRecentFile(url); editors[current].string = pair.0; scheduleSyntax(editor: editors[current], document: doc); scheduleMetrics(editor: editors[current], document: doc); refresh()
             } catch { NSAlert(error: error).runModal() }
         }
     }
@@ -721,7 +760,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 }
             }
             _ = try FileSaveSafety.destination(for: url, expected: destination)
-            try data.write(to: destination, options: .atomic); doc.url = url; doc.diskTargetURL = destination; doc.diskSnapshot = data; doc.dirty = false; refresh(); scheduleRecovery(); return true
+            try data.write(to: destination, options: .atomic); doc.url = url; doc.diskTargetURL = destination; doc.diskSnapshot = data; doc.dirty = false; noteRecentFile(url); refresh(); scheduleRecovery(); return true
         } catch { NSAlert(error: error).runModal(); return false }
     }
     func confirm(_ i: Int) -> Bool {
