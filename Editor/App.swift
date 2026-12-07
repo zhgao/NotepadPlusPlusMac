@@ -110,6 +110,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     private var bracketGeneration = 0
     private let commentWorker = LatestWorkQueue()
     private var commentGeneration = 0
+    private let lineOrderingWorker = LatestWorkQueue()
+    private var lineOrderingGeneration = 0
     private let sqlWorker = LatestWorkQueue()
     private let recoveryQueue = DispatchQueue(label: "notepadmac.recovery")
     private let recoveryID = UUID().uuidString
@@ -338,6 +340,19 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "清理全文行尾空白", action: #selector(trimTrailingWhitespace(_:)), keyEquivalent: "")
         em.addItem(withTitle: "选中内容转小写", action: #selector(lowercaseSelection(_:)), keyEquivalent: "")
         em.addItem(withTitle: "合并选中行", action: #selector(joinLines(_:)), keyEquivalent: "j")
+        let lineMenu = NSMenu(title: "行操作")
+        let lineMenuItem = NSMenuItem(title: lineMenu.title, action: nil, keyEquivalent: ""); lineMenuItem.submenu = lineMenu; em.addItem(lineMenuItem)
+        for mode in LineOrdering.SortMode.allCases {
+            for descending in [false, true] {
+                let item = NSMenuItem(title: "按" + mode.title + (descending ? "降序排序" : "升序排序"), action: #selector(sortLines(_:)), keyEquivalent: "")
+                item.tag = mode.rawValue * 2 + (descending ? 1 : 0); lineMenu.addItem(item)
+            }
+        }
+        lineMenu.addItem(.separator())
+        lineMenu.addItem(withTitle: "反转行顺序", action: #selector(reverseLineOrder(_:)), keyEquivalent: "")
+        lineMenu.addItem(withTitle: "随机排列行", action: #selector(randomizeLineOrder(_:)), keyEquivalent: "")
+        lineMenu.addItem(withTitle: "删除重复行", action: #selector(removeDuplicateLines(_:)), keyEquivalent: "")
+        lineMenu.addItem(withTitle: "删除连续重复行", action: #selector(removeConsecutiveDuplicateLines(_:)), keyEquivalent: "")
         em.addItem(withTitle: "切换书签", action: #selector(toggleBookmark(_:)), keyEquivalent: "")
         em.addItem(withTitle: "下一个书签", action: #selector(nextBookmark(_:)), keyEquivalent: "")
         em.addItem(withTitle: "上一个书签", action: #selector(previousBookmark(_:)), keyEquivalent: "")
@@ -444,6 +459,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if [#selector(sortLines(_:)), #selector(reverseLineOrder(_:)), #selector(randomizeLineOrder(_:)), #selector(removeDuplicateLines(_:)), #selector(removeConsecutiveDuplicateLines(_:))].contains(menuItem.action) {
+            return editors.indices.contains(current) && editors[current].isEditable
+        }
         if [#selector(toggleLineComment(_:)), #selector(addLineComment(_:)), #selector(removeLineComment(_:)), #selector(addBlockComment(_:)), #selector(removeBlockComment(_:))].contains(menuItem.action) {
             return editors.indices.contains(current) && editors[current].isEditable && CommentOperations.linePrefix(for: documents[current].language) != nil
         }
@@ -692,6 +710,36 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func completeCurrentWord(_ sender: Any?) {
         guard editors.indices.contains(current), editors[current].isEditable else { return }
         editors[current].complete(sender)
+    }
+    @objc func sortLines(_ sender: NSMenuItem) {
+        guard sender.tag >= 0, let mode = LineOrdering.SortMode(rawValue: sender.tag / 2) else { return }
+        applyLineOrdering(.sort(mode, descending: sender.tag % 2 == 1))
+    }
+    @objc func reverseLineOrder(_ sender: Any?) { applyLineOrdering(.reverse) }
+    @objc func randomizeLineOrder(_ sender: Any?) { applyLineOrdering(.randomize) }
+    @objc func removeDuplicateLines(_ sender: Any?) { applyLineOrdering(.removeDuplicates) }
+    @objc func removeConsecutiveDuplicateLines(_ sender: Any?) { applyLineOrdering(.removeConsecutiveDuplicates) }
+    func applyLineOrdering(_ operation: LineOrdering.Operation) {
+        guard editors.indices.contains(current), editors[current].isEditable else { return }
+        let editor = editors[current], text = editor.string, selection = editor.selectedRange()
+        let locale = Locale.current
+        lineOrderingGeneration += 1
+        let generation = lineOrderingGeneration
+        status.stringValue = "正在处理行…"
+        lineOrderingWorker.submit(after: 0) { [weak self, weak editor] in
+            let result = Result { try LineOrdering.edit(text, selection: selection, operation: operation, locale: locale) }
+            DispatchQueue.main.async { [weak self, weak editor] in
+                guard let self, self.lineOrderingGeneration == generation else { return }
+                guard let editor, self.editors.indices.contains(self.current), self.editors[self.current] === editor,
+                      editor.isEditable, editor.string == text, editor.selectedRange() == selection else { self.updateStatus(); return }
+                switch result {
+                case .success(let edit): LineEditor.apply(edit, to: editor); self.updateStatus()
+                case .failure(let error):
+                    if let invalid = error as? LineOrdering.InvalidNumber { self.status.stringValue = "第 \(invalid.line) 行无法转换为小数，原文已保留" }
+                    else { self.status.stringValue = "行操作失败，原文已保留" }
+                }
+            }
+        }
     }
     func applyLineComment(_ action: CommentOperations.LineAction) {
         guard editors.indices.contains(current), editors[current].isEditable else { return }
