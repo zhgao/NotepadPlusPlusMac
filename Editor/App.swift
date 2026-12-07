@@ -235,6 +235,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     private var commentGeneration = 0
     private let lineOrderingWorker = LatestWorkQueue()
     private var lineOrderingGeneration = 0
+    let caseConversionWorker = LatestWorkQueue()
+    var caseConversionGeneration = 0
+    var pendingCaseConversion: Int?
     private let blankWorker = LatestWorkQueue()
     private var blankGeneration = 0
     private let searchNavigationWorker = LatestWorkQueue()
@@ -542,9 +545,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let deletionItem = NSMenuItem(title: deletion.title, action: nil, keyEquivalent: ""); deletionItem.submenu = deletion; em.addItem(deletionItem)
         deletion.addItem(withTitle: "删除到行首", action: #selector(deleteToLineStart(_:)), keyEquivalent: "")
         deletion.addItem(withTitle: "删除到行尾", action: #selector(deleteToLineEnd(_:)), keyEquivalent: "")
-        em.addItem(withTitle: "选中内容转大写", action: #selector(uppercaseSelection(_:)), keyEquivalent: "")
+        let cases = NSMenu(title: "转换大小写")
+        let casesItem = NSMenuItem(title: cases.title, action: nil, keyEquivalent: ""); casesItem.submenu = cases; em.addItem(casesItem)
+        for mode in CaseConversion.Mode.allCases {
+            let item = NSMenuItem(title: mode.title, action: #selector(convertSelectedCase(_:)), keyEquivalent: "")
+            item.tag = mode.rawValue; cases.addItem(item)
+        }
         em.addItem(withTitle: "清理全文行尾空白", action: #selector(trimTrailingWhitespace(_:)), keyEquivalent: "")
-        em.addItem(withTitle: "选中内容转小写", action: #selector(lowercaseSelection(_:)), keyEquivalent: "")
         em.addItem(withTitle: "合并选中行", action: #selector(joinLines(_:)), keyEquivalent: "j")
         let lineMenu = NSMenu(title: "行操作")
         let lineMenuItem = NSMenuItem(title: lineMenu.title, action: nil, keyEquivalent: ""); lineMenuItem.submenu = lineMenu; em.addItem(lineMenuItem)
@@ -701,8 +708,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if menuItem.action == #selector(copyBookmarkedLines(_:)) {
             return documents.indices.contains(current) && !documents[current].bookmarks.lines.isEmpty
         }
-        if menuItem.action == #selector(uppercaseSelection(_:)) || menuItem.action == #selector(lowercaseSelection(_:)) {
-            return editors.indices.contains(current) && editors[current].selectedRange().length > 0
+        if [#selector(convertSelectedCase(_:)), #selector(uppercaseSelection(_:)), #selector(lowercaseSelection(_:))].contains(menuItem.action) {
+            return editors.indices.contains(current) && editors[current].isEditable && (editors[current] as? SQLTextView)?.hasMultipleSelectedText == true && (menuItem.action != #selector(convertSelectedCase(_:)) || CaseConversion.Mode(rawValue: menuItem.tag) != nil)
         }
         if menuItem.action == #selector(toggleAutoIndent(_:)) { menuItem.state = autoIndentEnabled ? .on : .off }
         if menuItem.action == #selector(reloadDocument(_:)) {
@@ -891,9 +898,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func uppercaseSelection(_ sender: Any?) { changeSelectedCase(uppercase: true) }
     @objc func lowercaseSelection(_ sender: Any?) { changeSelectedCase(uppercase: false) }
     func changeSelectedCase(uppercase: Bool) {
-        guard editors.indices.contains(current), allowSingleSelectionCommand(editors[current]) else { return }
-        let editor = editors[current]
-        LineEditor.apply(LineOperations.changeCase(editor.string, selection: editor.selectedRange(), uppercase: uppercase), to: editor)
+        applyCaseConversion(uppercase ? .uppercase : .lowercase)
     }
     @objc func joinLines(_ sender: Any?) { guard editors.indices.contains(current), allowSingleSelectionCommand(editors[current]) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.join(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func toggleBookmark(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; let line = TextMetrics(editor.string).lineNumber(at: editor.selectedRange().location) - 1; documents[current].bookmarks.toggle(line); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true }

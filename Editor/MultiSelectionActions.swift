@@ -9,7 +9,7 @@ extension App {
         return true
     }
     func unsupportedMultipleAction(_ action: Selector?) -> Bool {
-        [#selector(duplicateLines(_:)), #selector(deleteLines(_:)), #selector(moveLinesUp(_:)), #selector(moveLinesDown(_:)), #selector(trimTrailingWhitespace(_:)), #selector(uppercaseSelection(_:)), #selector(lowercaseSelection(_:)), #selector(joinLines(_:)), #selector(performBlankOperation(_:)), #selector(sortLines(_:)), #selector(reverseLineOrder(_:)), #selector(randomizeLineOrder(_:)), #selector(removeDuplicateLines(_:)), #selector(removeConsecutiveDuplicateLines(_:)), #selector(toggleLineComment(_:)), #selector(addLineComment(_:)), #selector(removeLineComment(_:)), #selector(addBlockComment(_:)), #selector(removeBlockComment(_:)), #selector(completeCurrentWord(_:))].contains(action)
+        [#selector(duplicateLines(_:)), #selector(deleteLines(_:)), #selector(moveLinesUp(_:)), #selector(moveLinesDown(_:)), #selector(trimTrailingWhitespace(_:)), #selector(joinLines(_:)), #selector(performBlankOperation(_:)), #selector(sortLines(_:)), #selector(reverseLineOrder(_:)), #selector(randomizeLineOrder(_:)), #selector(removeDuplicateLines(_:)), #selector(removeConsecutiveDuplicateLines(_:)), #selector(toggleLineComment(_:)), #selector(addLineComment(_:)), #selector(removeLineComment(_:)), #selector(addBlockComment(_:)), #selector(removeBlockComment(_:)), #selector(completeCurrentWord(_:))].contains(action)
     }
     @discardableResult func indentMultipleSelections(remove: Bool, editor target: NSTextView? = nil) -> Bool {
         guard editors.indices.contains(current), let editor = (target ?? editors[current]) as? SQLTextView, let selections = editor.multipleSelections else { return false }

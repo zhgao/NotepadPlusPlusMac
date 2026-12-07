@@ -279,3 +279,52 @@ extension MultiSelection {
         return build(string, pieces: merged)
     }
 }
+
+extension MultiSelection {
+    static func changingCase(_ string: String, selections: [Selection], mode: CaseConversion.Mode, tabWidth: Int = 4, randomUppercase: () -> Bool = { Bool.random() }) -> Plan? {
+        let text = string as NSString, width = min(16, max(1, tabWidth))
+        guard let selections = normalize(selections, length: text.length) else { return nil }
+        let metrics = TextMetrics(string)
+        var pieces: [Piece] = [], result: [Selection] = [], delta = 0
+        for selection in selections {
+            let selected = selection.columns.map { !$0.isEmpty } ?? (selection.range.length > 0)
+            let original = text.substring(with: selection.range)
+            let value = selected ? CaseConversion.convert(original, mode: mode, randomUppercase: randomUppercase) : original
+            pieces.append(Piece(range: selection.range, replacement: value, caret: value.utf16.count, padding: 0))
+            var fresh = selection
+            fresh.range = NSRange(location: selection.range.location + delta, length: value.utf16.count)
+            if let head = selection.head, let anchor = selection.anchor {
+                fresh.anchor = head < anchor ? NSMaxRange(fresh.range) : fresh.range.location
+                fresh.head = head < anchor ? fresh.range.location : NSMaxRange(fresh.range)
+            }
+            fresh.preferredColumn = nil
+            result.append(fresh)
+            delta += value.utf16.count - selection.range.length
+        }
+        guard let plan = build(string, pieces: pieces) else { return nil }
+        if plan.changes.isEmpty { return Plan(range: plan.range, replacement: plan.replacement, selections: selections, changes: [], inverse: []) }
+        if selections.contains(where: { $0.columns != nil }) {
+            let changed = text.replacingCharacters(in: plan.range, with: plan.replacement) as NSString
+            let changedMetrics = TextMetrics(changed as String)
+            func column(_ source: NSString, metrics: TextMetrics, at point: Int) -> Int {
+                let start = metrics.starts[metrics.lineNumber(at: point) - 1]
+                var column = 0
+                for c in source.substring(with: NSRange(location: start, length: point - start)) { column += c == "\t" ? width - column % width : 1 }
+                return column
+            }
+            for index in result.indices {
+                guard let columns = selections[index].columns else { continue }
+                let old = selections[index], fresh = result[index]
+                let lowerColumn = column(changed, metrics: changedMetrics, at: fresh.range.location)
+                let upperColumn = column(changed, metrics: changedMetrics, at: NSMaxRange(fresh.range))
+                let virtualRight = max(0, columns.upperBound - column(text, metrics: metrics, at: NSMaxRange(old.range)))
+                let lower = lowerColumn + old.prefix
+                let upper = max(lower, upperColumn - old.suffix + virtualRight)
+                result[index].columns = lower..<upper
+            }
+            result = retargetColumns(changed as String, selections: result, tabWidth: width, metrics: changedMetrics)
+        }
+        guard let normalized = normalize(result, length: text.length + delta) else { return nil }
+        return Plan(range: plan.range, replacement: plan.replacement, selections: normalized, changes: plan.changes, inverse: plan.inverse)
+    }
+}
