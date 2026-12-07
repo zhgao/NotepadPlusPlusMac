@@ -8,6 +8,13 @@ import Foundation
             precondition(NSMaxRange(edit.selection) <= (result as NSString).length)
             return (result, edit.selection)
         }
+        let whitespace = "  中 \t\r\n\t x \nend\t\r  "
+        let trim = apply(whitespace, LineOperations.trimTrailingWhitespace(whitespace, selection: NSRange(location: 0, length: (whitespace as NSString).length)))
+        precondition(trim.0 == "  中\r\n\t x\nend\r")
+        precondition(trim.1.length == (trim.0 as NSString).length)
+        let caretTrim = apply("a  \nb", LineOperations.trimTrailingWhitespace("a  \nb", selection: NSRange(location: 2, length: 0)))
+        precondition(caretTrim.0 == "a\nb" && caretTrim.1.location == 1)
+        precondition(LineOperations.trimTrailingWhitespace("a\r\nb", selection: NSRange(location: 0, length: 0)) == nil)
         let upper = apply("straße", LineOperations.changeCase("straße", selection: NSRange(location: 0, length: 6), uppercase: true))
         precondition(upper.0 == "STRASSE" && upper.1.length == 7)
         let lower = apply("ABC中文😀", LineOperations.changeCase("ABC中文😀", selection: NSRange(location: 0, length: 7), uppercase: false))

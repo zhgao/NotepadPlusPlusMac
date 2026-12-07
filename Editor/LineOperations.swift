@@ -3,6 +3,34 @@ import Foundation
 enum LineOperations {
     struct Edit { let range: NSRange; let replacement: String; let selection: NSRange }
 
+    static func trimTrailingWhitespace(_ string: String, selection: NSRange) -> Edit? {
+        let text = string as NSString
+        guard selection.location != NSNotFound, selection.location >= 0, selection.length >= 0,
+              selection.location <= text.length, selection.length <= text.length - selection.location else { return nil }
+        var removals: [NSRange] = []
+        var position = 0
+        while position < text.length {
+            var end = 0, contentsEnd = 0
+            text.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: position, length: 0))
+            var trimmedEnd = contentsEnd
+            while trimmedEnd > position {
+                let unit = text.character(at: trimmedEnd - 1)
+                if unit != 32 && unit != 9 { break }
+                trimmedEnd -= 1
+            }
+            if trimmedEnd < contentsEnd { removals.append(NSRange(location: trimmedEnd, length: contentsEnd - trimmedEnd)) }
+            position = end
+        }
+        guard !removals.isEmpty else { return nil }
+        let result = NSMutableString(string: string)
+        for range in removals.reversed() { result.deleteCharacters(in: range) }
+        func mapped(_ point: Int) -> Int {
+            let removed = removals.reduce(0) { $0 + min($1.length, max(0, point - $1.location)) }
+            return point - removed
+        }
+        let start = mapped(selection.location), end = mapped(NSMaxRange(selection))
+        return Edit(range: NSRange(location: 0, length: text.length), replacement: result as String, selection: NSRange(location: start, length: end - start))
+    }
     static func changeCase(_ string: String, selection: NSRange, uppercase: Bool) -> Edit? {
         let text = string as NSString
         guard selection.location != NSNotFound, selection.location >= 0, selection.length > 0,

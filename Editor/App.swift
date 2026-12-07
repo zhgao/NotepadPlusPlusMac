@@ -311,6 +311,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "复制行", action: #selector(duplicateLines(_:)), keyEquivalent: "d")
         em.addItem(withTitle: "删除行", action: #selector(deleteLines(_:)), keyEquivalent: "K")
         em.addItem(withTitle: "选中内容转大写", action: #selector(uppercaseSelection(_:)), keyEquivalent: "")
+        em.addItem(withTitle: "清理全文行尾空白", action: #selector(trimTrailingWhitespace(_:)), keyEquivalent: "")
         em.addItem(withTitle: "选中内容转小写", action: #selector(lowercaseSelection(_:)), keyEquivalent: "")
         em.addItem(withTitle: "合并选中行", action: #selector(joinLines(_:)), keyEquivalent: "j")
         em.addItem(withTitle: "切换书签", action: #selector(toggleBookmark(_:)), keyEquivalent: "")
@@ -564,6 +565,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func resetZoom(_ sender: Any?) { setEditorFontSize(13) }
     @objc func duplicateLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.duplicate(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func deleteLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.delete(editor.string, selection: editor.selectedRange()), to: editor) }
+    @objc func trimTrailingWhitespace(_ sender: Any?) {
+        guard editors.indices.contains(current) else { return }
+        let editor = editors[current]
+        LineEditor.apply(LineOperations.trimTrailingWhitespace(editor.string, selection: editor.selectedRange()), to: editor)
+    }
     @objc func uppercaseSelection(_ sender: Any?) { changeSelectedCase(uppercase: true) }
     @objc func lowercaseSelection(_ sender: Any?) { changeSelectedCase(uppercase: false) }
     func changeSelectedCase(uppercase: Bool) {

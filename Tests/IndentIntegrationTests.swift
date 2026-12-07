@@ -91,6 +91,14 @@ import AppKit
         delegate.toggleReadOnly(nil)
         delegate.uppercaseSelection(nil)
         precondition(editor.string == "SELECT value")
-        print("Indentation, case conversion, bookmarks and read-only protection AppKit tests passed")
+        editor.string = "  a  \r\nb\t"
+        editor.setSelectedRange(NSRange(location: 4, length: 0))
+        editor.undoManager?.removeAllActions()
+        delegate.trimTrailingWhitespace(nil)
+        precondition(editor.string == "  a\r\nb" && editor.selectedRange().location == 3)
+        _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        delegate.undoEditing(nil)
+        precondition(editor.string == "  a  \r\nb\t")
+        print("Editing operations and whitespace cleanup AppKit tests passed")
     }
 }
