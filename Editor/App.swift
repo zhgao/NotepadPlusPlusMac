@@ -82,8 +82,36 @@ final class SQLTextView: NSTextView {
     }
     override func moveLeft(_ sender: Any?) { if multipleSelections != nil { moveMultipleHorizontally(backwards: true) } else { super.moveLeft(sender) } }
     override func moveRight(_ sender: Any?) { if multipleSelections != nil { moveMultipleHorizontally(backwards: false) } else { super.moveRight(sender) } }
+    override func moveBackward(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.left) } else { super.moveBackward(sender) } }
+    override func moveForward(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.right) } else { super.moveForward(sender) } }
+    override func moveUp(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.up) } else { super.moveUp(sender) } }
+    override func moveDown(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.down) } else { super.moveDown(sender) } }
+    override func moveWordLeft(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.wordLeft) } else { super.moveWordLeft(sender) } }
+    override func moveWordRight(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.wordRight) } else { super.moveWordRight(sender) } }
+    override func moveWordBackward(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.wordLeft) } else { super.moveWordBackward(sender) } }
+    override func moveWordForward(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.wordRight) } else { super.moveWordForward(sender) } }
+    override func moveLeftAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.left, extend: true) } else { super.moveLeftAndModifySelection(sender) } }
+    override func moveRightAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.right, extend: true) } else { super.moveRightAndModifySelection(sender) } }
+    override func moveBackwardAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.left, extend: true) } else { super.moveBackwardAndModifySelection(sender) } }
+    override func moveForwardAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.right, extend: true) } else { super.moveForwardAndModifySelection(sender) } }
+    override func moveUpAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.up, extend: true) } else { super.moveUpAndModifySelection(sender) } }
+    override func moveDownAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.down, extend: true) } else { super.moveDownAndModifySelection(sender) } }
+    override func moveWordLeftAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.wordLeft, extend: true) } else { super.moveWordLeftAndModifySelection(sender) } }
+    override func moveWordRightAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.wordRight, extend: true) } else { super.moveWordRightAndModifySelection(sender) } }
+    override func moveWordBackwardAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.wordLeft, extend: true) } else { super.moveWordBackwardAndModifySelection(sender) } }
+    override func moveWordForwardAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.wordRight, extend: true) } else { super.moveWordForwardAndModifySelection(sender) } }
+    override func moveToBeginningOfLine(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.lineStart) } else { super.moveToBeginningOfLine(sender) } }
+    override func moveToEndOfLine(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.lineEnd) } else { super.moveToEndOfLine(sender) } }
+    override func moveToBeginningOfDocument(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.documentStart) } else { super.moveToBeginningOfDocument(sender) } }
+    override func moveToEndOfDocument(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.documentEnd) } else { super.moveToEndOfDocument(sender) } }
+    override func moveToBeginningOfLineAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.lineStart, extend: true) } else { super.moveToBeginningOfLineAndModifySelection(sender) } }
+    override func moveToEndOfLineAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.lineEnd, extend: true) } else { super.moveToEndOfLineAndModifySelection(sender) } }
+    override func moveToBeginningOfDocumentAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.documentStart, extend: true) } else { super.moveToBeginningOfDocumentAndModifySelection(sender) } }
+    override func moveToEndOfDocumentAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.documentEnd, extend: true) } else { super.moveToEndOfDocumentAndModifySelection(sender) } }
+    override func deleteWordBackward(_ sender: Any?) { if multipleSelections != nil { deleteMultipleWords(backwards: true) } else { super.deleteWordBackward(sender) } }
+    override func deleteWordForward(_ sender: Any?) { if multipleSelections != nil { deleteMultipleWords(backwards: false) } else { super.deleteWordForward(sender) } }
     override func doCommand(by selector: Selector) {
-        if multipleSelections != nil && ["deleteWordBackward:", "deleteWordForward:", "deleteToBeginningOfLine:", "deleteToEndOfLine:", "transpose:", "capitalizeWord:", "uppercaseWord:", "lowercaseWord:"].contains(NSStringFromSelector(selector)) { onUnsupportedMultipleCommand?(); return }
+        if multipleSelections != nil && ["deleteToBeginningOfLine:", "deleteToEndOfLine:", "transpose:", "capitalizeWord:", "uppercaseWord:", "lowercaseWord:"].contains(NSStringFromSelector(selector)) { onUnsupportedMultipleCommand?(); return }
         super.doCommand(by: selector)
     }
     override func insertTab(_ sender: Any?) {
@@ -777,12 +805,14 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         setLanguageIndentation(nil, for: documents[current].language)
     }
     func applyIndentationStyle(to editor: NSTextView) {
+        let selections = (editor as? SQLTextView)?.multipleSelections
         let font = editor.font ?? .monospacedSystemFont(ofSize: editorFontSize, weight: .regular)
         let spaceWidth = (" " as NSString).size(withAttributes: [.font: font]).width
         let style = NSMutableParagraphStyle(); style.tabStops = []; style.defaultTabInterval = spaceWidth * CGFloat(resolvedIndentation(for: editor).width)
         editor.defaultParagraphStyle = style
         if let storage = editor.textStorage, storage.length > 0 { storage.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: storage.length)) }
         var typing = editor.typingAttributes; typing[.paragraphStyle] = style; editor.typingAttributes = typing
+        if let selections { (editor as? SQLTextView)?.setEditingSelections(selections) }
     }
     func setIndentationSettings(_ settings: IndentationSettings) {
         indentationSettings = settings; settings.save(to: indentationDefaults)

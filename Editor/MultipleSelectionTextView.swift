@@ -15,11 +15,12 @@ extension SQLTextView {
     }
     var editingSelections: [MultiSelection.Selection] { multipleSelections ?? [MultiSelection.Selection(selectedRange())] }
     func setEditingSelections(_ selections: [MultiSelection.Selection]) {
-        guard let normalized = MultiSelection.normalize(selections, length: (string as NSString).length), let first = normalized.first else { return }
+        let resolved = MultiSelection.retargetColumns(string, selections: selections, tabWidth: multiIndentation?().width ?? 4, metrics: multiMetrics?())
+        guard let normalized = MultiSelection.normalize(resolved, length: (string as NSString).length), let first = normalized.first else { return }
         guard normalized.count <= 1_000 else { onMultipleStatus?("多选区暂支持最多 1000 处，请缩小范围"); return }
         columnSelectionAnchor = nil
         updatingMultipleSelections = true
-        multipleSelections = normalized.count > 1 || normalized.contains(where: { $0.prefix > 0 || $0.suffix > 0 || $0.columns != nil }) ? normalized : nil
+        multipleSelections = normalized.count > 1 || normalized.contains(where: { $0.prefix > 0 || $0.suffix > 0 || $0.columns != nil || $0.anchor != nil || $0.head != nil || $0.preferredColumn != nil }) ? normalized : nil
         setSelectedRange(first.columns == nil ? first.range : NSRange(location: first.range.location, length: 0))
         updatingMultipleSelections = false
         needsDisplay = true
@@ -189,18 +190,6 @@ extension SQLTextView {
         replaceMultiple(lines.count == selections.count ? lines : Array(repeating: value, count: selections.count))
     }
     func moveMultipleHorizontally(backwards: Bool) {
-        guard let selections = multipleSelections else { return }
-        let text = string as NSString
-        setEditingSelections(selections.map { selection in
-            if selection.prefix > 0 && selection.range.length == 0 {
-                return MultiSelection.Selection(selection.range, prefix: max(0, selection.prefix + (backwards ? -1 : 1)))
-            }
-            let position: Int
-            if selection.range.length > 0 { position = backwards ? selection.range.location : NSMaxRange(selection.range) }
-            else if backwards && selection.range.location > 0 { position = text.rangeOfComposedCharacterSequence(at: selection.range.location - 1).location }
-            else if !backwards && selection.range.location < text.length { position = NSMaxRange(text.rangeOfComposedCharacterSequence(at: selection.range.location)) }
-            else { position = selection.range.location }
-            return MultiSelection.Selection(NSRange(location: position, length: 0))
-        })
+        moveMultiple(backwards ? .left : .right)
     }
 }

@@ -6,6 +6,9 @@ enum MultiSelection {
         var prefix = 0
         var suffix = 0
         var columns: Range<Int>?
+        var anchor: Int?
+        var head: Int?
+        var preferredColumn: Int?
         init(_ range: NSRange, prefix: Int = 0, suffix: Int = 0, columns: Range<Int>? = nil) {
             self.range = range; self.prefix = prefix; self.suffix = suffix; self.columns = columns
         }
@@ -14,12 +17,18 @@ enum MultiSelection {
     struct Plan { let range: NSRange; let replacement: String; let selections: [Selection]; let changes: [Change]; let inverse: [Change] }
     private struct Piece { let range: NSRange; let replacement: String; let caret: Int; let padding: Int }
     static func normalize(_ selections: [Selection], length: Int) -> [Selection]? {
-        guard !selections.isEmpty, selections.allSatisfy({ $0.range.location != NSNotFound && $0.range.location >= 0 && $0.range.length >= 0 && $0.range.location <= length && $0.range.length <= length - $0.range.location && $0.prefix >= 0 && $0.suffix >= 0 }) else { return nil }
+        guard !selections.isEmpty, selections.allSatisfy({ $0.range.location != NSNotFound && $0.range.location >= 0 && $0.range.length >= 0 && $0.range.location <= length && $0.range.length <= length - $0.range.location && $0.prefix >= 0 && $0.suffix >= 0 && ($0.anchor.map { $0 >= 0 && $0 <= length } ?? true) && ($0.head.map { $0 >= 0 && $0 <= length } ?? true) }) else { return nil }
         var result: [Selection] = []
         for selection in selections.sorted(by: { $0.range.location == $1.range.location ? $0.range.length < $1.range.length : $0.range.location < $1.range.location }) {
             if let previous = result.last, NSMaxRange(previous.range) > selection.range.location || (NSMaxRange(previous.range) == selection.range.location && (previous.range.length == 0 || selection.range.length == 0)) {
                 if previous == selection { continue }
-                result[result.count - 1] = Selection(NSRange(location: previous.range.location, length: max(NSMaxRange(previous.range), NSMaxRange(selection.range)) - previous.range.location))
+                var merged = Selection(NSRange(location: previous.range.location, length: max(NSMaxRange(previous.range), NSMaxRange(selection.range)) - previous.range.location))
+                let oriented = selection.head != nil ? selection : previous
+                if let head = oriented.head, let anchor = oriented.anchor {
+                    merged.anchor = head < anchor ? NSMaxRange(merged.range) : merged.range.location
+                    merged.head = head < anchor ? merged.range.location : NSMaxRange(merged.range)
+                }
+                result[result.count - 1] = merged
             } else { result.append(selection) }
         }
         return result
@@ -162,12 +171,45 @@ extension MultiSelection {
                 let body = changed.substring(with: NSRange(location: start, length: end - start))
                 var fresh = rectangle(body, firstLine: 0, lastLine: 0, columns: newColumns, tabWidth: settings.width)[0]
                 fresh.range.location += start
+                fresh.preferredColumn = selection.preferredColumn.map { max(0, $0 + shift) }
                 return fresh
             }
             let start = mapped(selection.range.location, includeInsertion: selection.range.length == 0), end = mapped(NSMaxRange(selection.range), includeInsertion: false)
-            return Selection(NSRange(location: start, length: selection.range.length == 0 ? 0 : max(0, end - start)), prefix: selection.prefix)
+            var result = Selection(NSRange(location: start, length: selection.range.length == 0 ? 0 : max(0, end - start)), prefix: selection.prefix)
+            result.anchor = selection.anchor.map { mapped($0, includeInsertion: selection.range.length == 0) }
+            result.head = selection.head.map { mapped($0, includeInsertion: selection.range.length == 0) }
+            result.preferredColumn = selection.preferredColumn.map { max(0, $0 + (shifts[metrics.starts[line]] ?? 0)) }
+            return result
         }
         guard let normalized = normalize(result, length: changed.length) else { return nil }
         return Plan(range: plan.range, replacement: plan.replacement, selections: normalized, changes: plan.changes, inverse: plan.inverse)
+    }
+}
+
+extension MultiSelection {
+    static func deletingWords(_ string: String, selections: [Selection], backwards: Bool, wordBoundary: (Int, Bool) -> Int) -> Plan? {
+        let text = string as NSString
+        guard normalize(selections, length: text.length) != nil else { return nil }
+        var pieces = selections.map { selection -> Piece in
+            if selection.columns?.isEmpty == true && selection.range.length > 0 {
+                let prefix = backwards ? 0 : selection.prefix, suffix = backwards ? selection.suffix : 0
+                return Piece(range: selection.range, replacement: String(repeating: " ", count: prefix + suffix), caret: prefix, padding: 0)
+            }
+            if selection.range.length > 0 { return Piece(range: selection.range, replacement: String(repeating: " ", count: selection.prefix + selection.suffix), caret: selection.prefix, padding: 0) }
+            if selection.prefix > 0 { return Piece(range: selection.range, replacement: "", caret: 0, padding: backwards ? 0 : selection.prefix) }
+            var other = wordBoundary(selection.range.location, backwards)
+            if other == NSNotFound { other = backwards ? 0 : text.length }
+            other = min(text.length, max(0, other))
+            return Piece(range: NSRange(location: min(other, selection.range.location), length: abs(other - selection.range.location)), replacement: "", caret: 0, padding: 0)
+        }
+        pieces.sort { $0.range.location < $1.range.location }
+        var merged: [Piece] = []
+        for piece in pieces {
+            if let previous = merged.last, NSMaxRange(previous.range) > piece.range.location || (NSMaxRange(previous.range) == piece.range.location && previous.replacement.isEmpty && piece.replacement.isEmpty) {
+                guard previous.replacement.isEmpty && piece.replacement.isEmpty else { return nil }
+                merged[merged.count - 1] = Piece(range: NSRange(location: previous.range.location, length: max(NSMaxRange(previous.range), NSMaxRange(piece.range)) - previous.range.location), replacement: "", caret: 0, padding: 0)
+            } else { merged.append(piece) }
+        }
+        return build(string, pieces: merged)
     }
 }
