@@ -112,6 +112,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     private var commentGeneration = 0
     private let lineOrderingWorker = LatestWorkQueue()
     private var lineOrderingGeneration = 0
+    private let blankWorker = LatestWorkQueue()
+    private var blankGeneration = 0
     private let sqlWorker = LatestWorkQueue()
     private let recoveryQueue = DispatchQueue(label: "notepadmac.recovery")
     private let recoveryID = UUID().uuidString
@@ -353,6 +355,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         lineMenu.addItem(withTitle: "随机排列行", action: #selector(randomizeLineOrder(_:)), keyEquivalent: "")
         lineMenu.addItem(withTitle: "删除重复行", action: #selector(removeDuplicateLines(_:)), keyEquivalent: "")
         lineMenu.addItem(withTitle: "删除连续重复行", action: #selector(removeConsecutiveDuplicateLines(_:)), keyEquivalent: "")
+        let blankMenu = NSMenu(title: "空白处理")
+        let blankMenuItem = NSMenuItem(title: blankMenu.title, action: nil, keyEquivalent: ""); blankMenuItem.submenu = blankMenu; em.addItem(blankMenuItem)
+        for operation in BlankOperations.Operation.allCases {
+            let item = NSMenuItem(title: operation.title, action: #selector(performBlankOperation(_:)), keyEquivalent: "")
+            item.tag = operation.rawValue
+            if operation.removesLines { lineMenu.addItem(item) } else { blankMenu.addItem(item) }
+        }
         em.addItem(withTitle: "切换书签", action: #selector(toggleBookmark(_:)), keyEquivalent: "")
         em.addItem(withTitle: "下一个书签", action: #selector(nextBookmark(_:)), keyEquivalent: "")
         em.addItem(withTitle: "上一个书签", action: #selector(previousBookmark(_:)), keyEquivalent: "")
@@ -459,6 +468,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(performBlankOperation(_:)) {
+            return BlankOperations.Operation(rawValue: menuItem.tag) != nil && editors.indices.contains(current) && editors[current].isEditable
+        }
         if [#selector(sortLines(_:)), #selector(reverseLineOrder(_:)), #selector(randomizeLineOrder(_:)), #selector(removeDuplicateLines(_:)), #selector(removeConsecutiveDuplicateLines(_:))].contains(menuItem.action) {
             return editors.indices.contains(current) && editors[current].isEditable
         }
@@ -714,6 +726,29 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func sortLines(_ sender: NSMenuItem) {
         guard sender.tag >= 0, let mode = LineOrdering.SortMode(rawValue: sender.tag / 2) else { return }
         applyLineOrdering(.sort(mode, descending: sender.tag % 2 == 1))
+    }
+    @objc func performBlankOperation(_ sender: NSMenuItem) {
+        guard let operation = BlankOperations.Operation(rawValue: sender.tag) else { return }
+        applyBlankOperation(operation)
+    }
+    func applyBlankOperation(_ operation: BlankOperations.Operation) {
+        guard editors.indices.contains(current), editors[current].isEditable else { return }
+        let editor = editors[current], text = editor.string, selection = editor.selectedRange()
+        let settings = resolvedIndentation(for: editor)
+        blankGeneration += 1
+        let generation = blankGeneration
+        status.stringValue = "正在处理空白…"
+        blankWorker.submit(after: 0) { [weak self, weak editor] in
+            let edit = BlankOperations.edit(text, selection: selection, operation: operation, tabWidth: settings.width)
+            DispatchQueue.main.async { [weak self, weak editor] in
+                guard let self, self.blankGeneration == generation else { return }
+                guard let editor, self.editors.indices.contains(self.current), self.editors[self.current] === editor,
+                      editor.isEditable, editor.string == text, editor.selectedRange() == selection,
+                      self.resolvedIndentation(for: editor) == settings else { self.updateStatus(); return }
+                LineEditor.apply(edit, to: editor)
+                self.updateStatus()
+            }
+        }
     }
     @objc func reverseLineOrder(_ sender: Any?) { applyLineOrdering(.reverse) }
     @objc func randomizeLineOrder(_ sender: Any?) { applyLineOrdering(.randomize) }
