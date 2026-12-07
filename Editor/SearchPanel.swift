@@ -1,7 +1,7 @@
 import AppKit
 
 final class SearchPanel: NSObject, NSWindowDelegate {
-    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 235), styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 280), styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
     private let query = NSTextField()
     private let replacement = NSTextField()
     private let regex = NSButton(checkboxWithTitle: "正则表达式", target: nil, action: nil)
@@ -18,6 +18,10 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     var allEditors: () -> [NSTextView] = { [] }
     var selectEditor: (NSTextView) -> Void = { _ in }
     var editor: () -> NSTextView?
+    var openDocuments: () -> [BufferSearch.Document] = { [] }
+    var currentDocumentID: () -> UUID? = { nil }
+    var openResult: (BufferSearch.Hit, SearchCancellation, @escaping (Bool) -> Void) -> Void = { _, _, done in done(false) }
+    private var bufferResults: BufferSearchResultsPanel?
 
     init(editor: @escaping () -> NSTextView?) {
         self.editor = editor
@@ -39,11 +43,31 @@ final class SearchPanel: NSObject, NSWindowDelegate {
             NSButton(title: "跨标签下一个", target: self, action: #selector(nextAcross(_:))),
             NSButton(title: "取消跨标签搜索", target: self, action: #selector(cancelAcross(_:)))
         ]))
+        stack.addArrangedSubview(NSStackView(views: [
+            NSButton(title: "在当前文档中查找全部", target: self, action: #selector(findAllCurrent(_:))),
+            NSButton(title: "在所有打开文档中查找全部", target: self, action: #selector(findAllOpen(_:)))
+        ]))
         stack.addArrangedSubview(buttons); message.textColor = .secondaryLabelColor; stack.addArrangedSubview(message)
         panel.contentView = stack
     }
     func show() { panel.center(); panel.makeKeyAndOrderFront(nil); panel.makeFirstResponder(query) }
     private var options: SearchOptions { SearchOptions(regex: regex.state == .on, caseSensitive: caseSensitive.state == .on, wholeWord: wholeWord.state == .on) }
+    @objc private func findAllOpen(_ sender: Any?) {
+        showBufferResults(onlyDocument: nil)
+    }
+    @objc private func findAllCurrent(_ sender: Any?) {
+        guard let id = currentDocumentID() else { return }
+        showBufferResults(onlyDocument: id)
+    }
+    private func showBufferResults(onlyDocument: UUID?) {
+        invalidateAcross()
+        if bufferResults == nil {
+            bufferResults = BufferSearchResultsPanel(documents: { [weak self] in self?.openDocuments() ?? [] }, navigate: { [weak self] hit, cancellation, done in
+                guard let self else { done(false); return }; self.openResult(hit, cancellation, done)
+            })
+        }
+        bufferResults?.search(query: query.stringValue, options: options, onlyDocument: onlyDocument)
+    }
     private func report(_ error: Error) { message.stringValue = "查找失败：\(error.localizedDescription)" }
     private func find(backwards: Bool) {
         invalidateAcross()

@@ -72,6 +72,7 @@ final class LineRuler: NSRulerView {
 }
 
 final class Document {
+    let id = UUID()
     var lastNotifiedDiskChange: Data?
     var bookmarks = Bookmarks()
     var url: URL?
@@ -114,6 +115,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     private var lineOrderingGeneration = 0
     private let blankWorker = LatestWorkQueue()
     private var blankGeneration = 0
+    private let searchNavigationWorker = LatestWorkQueue()
+    private var searchNavigationGeneration = 0
     private let sqlWorker = LatestWorkQueue()
     private let recoveryQueue = DispatchQueue(label: "notepadmac.recovery")
     private let recoveryID = UUID().uuidString
@@ -269,11 +272,42 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
         }
         searchPanel?.allEditors = { [weak self] in self?.editors ?? [] }
+        searchPanel?.currentDocumentID = { [weak self] in
+            guard let self, self.documents.indices.contains(self.current) else { return nil }
+            return self.documents[self.current].id
+        }
+        searchPanel?.openDocuments = { [weak self] in
+            guard let self else { return [] }
+            return self.documents.enumerated().map { index, document in
+                BufferSearch.Document(id: document.id, title: (document.url?.path ?? "未命名（标签 \(index + 1)）") + (document.dirty ? " •" : ""), text: self.editors[index].string)
+            }
+        }
+        searchPanel?.openResult = { [weak self] hit, cancellation, done in
+            guard let self else { done(false); return }; self.openBufferSearchHit(hit, cancellation: cancellation, completion: done)
+        }
         searchPanel?.selectEditor = { [weak self] editor in
             guard let self, let index = self.editors.firstIndex(where: { $0 === editor }) else { return }
             self.tabs.selectTabViewItem(at: index)
         }
         searchPanel?.show()
+    }
+    func openBufferSearchHit(_ hit: BufferSearch.Hit, cancellation: SearchCancellation = SearchCancellation(), completion: @escaping (Bool) -> Void) {
+        searchNavigationGeneration += 1
+        let generation = searchNavigationGeneration
+        guard let index = documents.firstIndex(where: { $0.id == hit.documentID }) else { completion(false); return }
+        let editor = editors[index], snapshot = editor.string
+        searchNavigationWorker.submit(after: 0) { [weak self, weak editor] in
+            let valid = BufferSearch.canNavigate(hit, text: snapshot)
+            DispatchQueue.main.async { [weak self, weak editor] in
+                guard let self, let editor, self.searchNavigationGeneration == generation,
+                      let currentIndex = self.documents.firstIndex(where: { $0.id == hit.documentID }), self.editors[currentIndex] === editor,
+                      !cancellation.isCancelled, valid, editor.string.utf16.elementsEqual(snapshot.utf16) else { completion(false); return }
+                self.tabs.selectTabViewItem(at: currentIndex)
+                editor.setSelectedRange(hit.range); editor.scrollRangeToVisible(hit.range)
+                self.window.makeKeyAndOrderFront(nil); self.window.makeFirstResponder(editor)
+                completion(true)
+            }
+        }
     }
     @objc func showFilesSearch(_ sender: Any?) {
         if filesSearchPanel == nil {
