@@ -213,3 +213,69 @@ extension MultiSelection {
         return build(string, pieces: merged)
     }
 }
+
+
+extension MultiSelection {
+    enum LineDeletionStyle { case windows, macOS }
+    // Windows line commands act from the active caret and retain the line break.
+    // AppKit commands delete a selection first and join the next line at an empty EOL caret.
+    static func deletingToLineBoundary(_ string: String, selections: [Selection], backwards: Bool, style: LineDeletionStyle, tabWidth: Int, metrics supplied: TextMetrics? = nil) -> Plan? {
+        let text = string as NSString
+        guard normalize(selections, length: text.length) != nil else { return nil }
+        let metrics = supplied?.length == text.length ? supplied! : TextMetrics(string)
+        var pieces: [Piece] = []
+        for selection in selections {
+            let selected = selection.columns?.isEmpty == false || (selection.columns == nil && selection.range.length > 0)
+            if style == .macOS && selected {
+                pieces.append(Piece(range: selection.range, replacement: String(repeating: " ", count: selection.prefix + selection.suffix), caret: selection.prefix, padding: 0))
+                continue
+            }
+            var caret = Selection(NSRange(location: selection.head ?? NSMaxRange(selection.range), length: 0), prefix: selection.prefix)
+            if let columns = selection.columns {
+                let line = metrics.lineNumber(at: selection.range.location) - 1
+                let start = metrics.starts[line], end = line + 1 < metrics.starts.count ? metrics.starts[line + 1] : text.length
+                caret = rectangle(text.substring(with: NSRange(location: start, length: end - start)), firstLine: 0, lastLine: 0, columns: columns.upperBound..<columns.upperBound, tabWidth: tabWidth)[0]
+                caret.range.location += start
+            }
+            let line = metrics.lineNumber(at: caret.range.location) - 1
+            let start = metrics.starts[line], next = line + 1 < metrics.starts.count ? metrics.starts[line + 1] : text.length
+            var end = next
+            while end > start && (text.character(at: end - 1) == 10 || text.character(at: end - 1) == 13) { end -= 1 }
+            let position = min(end, max(start, caret.range.location))
+            if backwards {
+                // AppKit treats an externally supplied insertion point inside CRLF as
+                // the start of its second code unit: backward line deletion is a no-op.
+                if style == .macOS && caret.range.location > end {
+                    pieces.append(Piece(range: NSRange(location: caret.range.location, length: 0), replacement: "", caret: 0, padding: 0))
+                    continue
+                }
+                let limit = caret.range.length > 0 ? NSMaxRange(caret.range) : position
+                pieces.append(Piece(range: NSRange(location: start, length: limit - start), replacement: String(repeating: " ", count: caret.suffix), caret: 0, padding: 0))
+            } else {
+                let limit = style == .macOS && position == end && caret.prefix == 0 ? next : end
+                let value = String(repeating: " ", count: caret.prefix)
+                pieces.append(Piece(range: NSRange(location: position, length: limit - position), replacement: value, caret: value.utf16.count, padding: 0))
+            }
+        }
+        pieces.sort { $0.range.location == $1.range.location ? $0.range.length < $1.range.length : $0.range.location < $1.range.location }
+        var merged: [Piece] = []
+        for piece in pieces {
+            guard let previous = merged.last, NSMaxRange(previous.range) >= piece.range.location else { merged.append(piece); continue }
+            let lower = previous.range.location, upper = max(NSMaxRange(previous.range), NSMaxRange(piece.range))
+            let value: String
+            if previous.replacement.isEmpty && piece.replacement.isEmpty { value = "" }
+            else if style == .windows {
+                // Only the surviving outside tab/virtual fragment belongs to the union.
+                if backwards {
+                    value = NSMaxRange(previous.range) == NSMaxRange(piece.range) ? String(repeating: " ", count: min(previous.replacement.utf16.count, piece.replacement.utf16.count)) : (NSMaxRange(previous.range) > NSMaxRange(piece.range) ? previous.replacement : piece.replacement)
+                } else {
+                    value = lower == piece.range.location ? String(repeating: " ", count: min(previous.replacement.utf16.count, piece.replacement.utf16.count)) : previous.replacement
+                }
+            } else if NSMaxRange(previous.range) == piece.range.location {
+                merged.append(piece); continue
+            } else { return nil }
+            merged[merged.count - 1] = Piece(range: NSRange(location: lower, length: upper - lower), replacement: value, caret: backwards ? 0 : value.utf16.count, padding: 0)
+        }
+        return build(string, pieces: merged)
+    }
+}

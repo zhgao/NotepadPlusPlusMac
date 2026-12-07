@@ -110,8 +110,12 @@ final class SQLTextView: NSTextView {
     override func moveToEndOfDocumentAndModifySelection(_ sender: Any?) { if multipleSelections != nil { moveMultiple(.documentEnd, extend: true) } else { super.moveToEndOfDocumentAndModifySelection(sender) } }
     override func deleteWordBackward(_ sender: Any?) { if multipleSelections != nil { deleteMultipleWords(backwards: true) } else { super.deleteWordBackward(sender) } }
     override func deleteWordForward(_ sender: Any?) { if multipleSelections != nil { deleteMultipleWords(backwards: false) } else { super.deleteWordForward(sender) } }
+    override func deleteToBeginningOfLine(_ sender: Any?) { if multipleSelections != nil { deleteMultipleToLineBoundary(backwards: true) } else { super.deleteToBeginningOfLine(sender) } }
+    override func deleteToEndOfLine(_ sender: Any?) { if multipleSelections != nil { deleteMultipleToLineBoundary(backwards: false) } else { super.deleteToEndOfLine(sender) } }
+    override func deleteToBeginningOfParagraph(_ sender: Any?) { if multipleSelections != nil { deleteMultipleToLineBoundary(backwards: true) } else { super.deleteToBeginningOfParagraph(sender) } }
+    override func deleteToEndOfParagraph(_ sender: Any?) { if multipleSelections != nil { deleteMultipleToLineBoundary(backwards: false) } else { super.deleteToEndOfParagraph(sender) } }
     override func doCommand(by selector: Selector) {
-        if multipleSelections != nil && ["deleteToBeginningOfLine:", "deleteToEndOfLine:", "transpose:", "capitalizeWord:", "uppercaseWord:", "lowercaseWord:"].contains(NSStringFromSelector(selector)) { onUnsupportedMultipleCommand?(); return }
+        if multipleSelections != nil && ["transpose:", "capitalizeWord:", "uppercaseWord:", "lowercaseWord:"].contains(NSStringFromSelector(selector)) { onUnsupportedMultipleCommand?(); return }
         super.doCommand(by: selector)
     }
     override func insertTab(_ sender: Any?) {
@@ -534,6 +538,10 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "跳转到行…", action: #selector(goToLine(_:)), keyEquivalent: "l")
         em.addItem(withTitle: "复制行", action: #selector(duplicateLines(_:)), keyEquivalent: "d")
         em.addItem(withTitle: "删除行", action: #selector(deleteLines(_:)), keyEquivalent: "K")
+        let deletion = NSMenu(title: "删除")
+        let deletionItem = NSMenuItem(title: deletion.title, action: nil, keyEquivalent: ""); deletionItem.submenu = deletion; em.addItem(deletionItem)
+        deletion.addItem(withTitle: "删除到行首", action: #selector(deleteToLineStart(_:)), keyEquivalent: "")
+        deletion.addItem(withTitle: "删除到行尾", action: #selector(deleteToLineEnd(_:)), keyEquivalent: "")
         em.addItem(withTitle: "选中内容转大写", action: #selector(uppercaseSelection(_:)), keyEquivalent: "")
         em.addItem(withTitle: "清理全文行尾空白", action: #selector(trimTrailingWhitespace(_:)), keyEquivalent: "")
         em.addItem(withTitle: "选中内容转小写", action: #selector(lowercaseSelection(_:)), keyEquivalent: "")
@@ -666,6 +674,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if editors.indices.contains(current), (editors[current] as? SQLTextView)?.multipleSelections != nil, unsupportedMultipleAction(menuItem.action) { return false }
 
+        if [#selector(deleteToLineStart(_:)), #selector(deleteToLineEnd(_:))].contains(menuItem.action) {
+            return editors.indices.contains(current) && editors[current].isEditable
+        }
         if menuItem.action == #selector(performBlankOperation(_:)) {
             return BlankOperations.Operation(rawValue: menuItem.tag) != nil && editors.indices.contains(current) && editors[current].isEditable
         }

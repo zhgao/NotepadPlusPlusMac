@@ -22,3 +22,25 @@ extension SQLTextView {
         applyMultiple(plan, beforeSelections: selections)
     }
 }
+
+
+extension SQLTextView {
+    func deleteMultipleToLineBoundary(backwards: Bool, style: MultiSelection.LineDeletionStyle = .macOS) {
+        guard isEditable else { return }
+        let selections = editingSelections
+        guard let plan = MultiSelection.deletingToLineBoundary(string, selections: selections, backwards: backwards, style: style, tabWidth: multiIndentation?().width ?? 4, metrics: multiMetrics?()) else {
+            onMultipleStatus?("展开后的删除范围冲突，未更改文本；可调整选区后重试")
+            return
+        }
+        applyMultiple(plan, beforeSelections: selections)
+    }
+}
+
+extension App {
+    @objc func deleteToLineStart(_ sender: Any?) { deleteToLineBoundary(backwards: true) }
+    @objc func deleteToLineEnd(_ sender: Any?) { deleteToLineBoundary(backwards: false) }
+    private func deleteToLineBoundary(backwards: Bool) {
+        guard editors.indices.contains(current), let editor = editors[current] as? SQLTextView else { return }
+        editor.deleteMultipleToLineBoundary(backwards: backwards, style: .windows)
+    }
+}
