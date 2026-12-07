@@ -33,6 +33,7 @@ enum SyntaxHighlighter {
         .java: Set("abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while true false null var record sealed permits yield".split(separator: " ").map(String.init)),
         .go: Set("break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota".split(separator: " ").map(String.init))
     ]
+    static func keywords(for language: SyntaxLanguage) -> Set<String> { words[language] ?? [] }
     static func tokens(in text: String, language: SyntaxLanguage) -> [Token] {
         guard language != .plain else { return [] }
         let comment: String

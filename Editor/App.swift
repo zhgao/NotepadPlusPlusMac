@@ -320,6 +320,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "查找与替换", action: #selector(showFind(_:)), keyEquivalent: "f")
         em.addItem(withTitle: "高级查找与正则替换…", action: #selector(showAdvancedFind(_:)), keyEquivalent: "h")
         em.addItem(withTitle: "在文件夹中查找…", action: #selector(showFilesSearch(_:)), keyEquivalent: "F")
+        em.addItem(withTitle: "单词补全", action: #selector(completeCurrentWord(_:)), keyEquivalent: "")
         em.addItem(withTitle: "跳转到匹配括号", action: #selector(goToMatchingBracket(_:)), keyEquivalent: "b")
         em.addItem(withTitle: "跳转到行…", action: #selector(goToLine(_:)), keyEquivalent: "l")
         em.addItem(withTitle: "复制行", action: #selector(duplicateLines(_:)), keyEquivalent: "d")
@@ -676,6 +677,16 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func unindentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: true, spacesPerTab: resolvedIndentation(for: editor).width, useSpaces: resolvedIndentation(for: editor).useSpaces), to: editor) }
     @objc func moveLinesUp(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: true), to: editor) }
     @objc func moveLinesDown(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: false), to: editor) }
+    @objc func completeCurrentWord(_ sender: Any?) {
+        guard editors.indices.contains(current), editors[current].isEditable else { return }
+        editors[current].complete(sender)
+    }
+    func textView(_ textView: NSTextView, completions words: [String], forPartialWordRange charRange: NSRange, indexOfSelectedItem index: UnsafeMutablePointer<Int>?) -> [String] {
+        guard textView.isEditable, let documentIndex = editors.firstIndex(of: textView) else { return [] }
+        let candidates = WordCompletion.candidates(in: textView.string, partialRange: charRange, language: documents[documentIndex].language)
+        index?.pointee = candidates.isEmpty ? -1 : 0
+        return candidates
+    }
     @objc func goToMatchingBracket(_ sender: Any?) {
         guard editors.indices.contains(current) else { return }
         let editor = editors[current], text = editor.string, selection = editor.selectedRange()
