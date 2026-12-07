@@ -3,6 +3,20 @@ import AppKit
 final class SQLTextView: NSTextView {
     private let documentUndoManager = UndoManager()
     override var undoManager: UndoManager? { documentUndoManager }
+    var multipleSelections: [MultiSelection.Selection]?
+    var updatingMultipleSelections = false
+    var multiIndentation: (() -> IndentationSettings)?
+    var multiNewline: ((Int) -> String)?
+    var onMultipleIndent: ((Bool) -> Void)?
+    var captureMultiBookmarks: (() -> [UUID: Int])?
+    var restoreMultiBookmarks: (([UUID: Int]) -> Void)?
+    var remapMultiBookmarks: ((String, [MultiSelection.Change], String) -> Void)?
+    var onMultiSelectionChanged: (() -> Void)?
+    var onUnsupportedMultipleCommand: (() -> Void)?
+    var onMultipleStatus: ((String) -> Void)?
+    var columnSelectionAnchor: (text: String, position: Int)?
+    var multiMetrics: (() -> TextMetrics?)?
+    var multiRevision: (() -> Int)?
     var onDoubleClick: (() -> Void)?
     var onIndent: ((Bool) -> Void)?
     var onNewline: (() -> Bool)?
@@ -11,12 +25,86 @@ final class SQLTextView: NSTextView {
         guard isEditable else { return false }
         return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
     }
-    override func mouseDown(with event: NSEvent) { super.mouseDown(with: event); if event.clickCount == 2 { onDoubleClick?() } }
-    override func insertTab(_ sender: Any?) { if selectedRange().length > 0, let onIndent { onIndent(false) } else if onPlainTab?() != true { super.insertTab(sender) } }
+    override func setSelectedRange(_ charRange: NSRange) {
+        let cleared = !updatingMultipleSelections && multipleSelections != nil
+        if !updatingMultipleSelections { multipleSelections = nil; needsDisplay = true }
+        super.setSelectedRange(charRange)
+        if cleared { onMultiSelectionChanged?() }
+    }
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        if !updatingMultipleSelections && ranges.count > 1 { setEditingSelections(ranges.map { MultiSelection.Selection($0.rangeValue) }); return }
+        if !updatingMultipleSelections { multipleSelections = nil; needsDisplay = true }
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+    }
+    override func draw(_ dirtyRect: NSRect) { super.draw(dirtyRect); drawAdditionalSelections() }
+    override func didChangeText() {
+        columnSelectionAnchor = nil
+        if !updatingMultipleSelections { multipleSelections = nil; needsDisplay = true }
+        super.didChangeText()
+    }
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if multipleSelections != nil {
+            if item.action == #selector(copy(_:)) { return hasMultipleSelectedText }
+            if item.action == #selector(cut(_:)) { return isEditable && hasMultipleSelectedText }
+            if item.action == #selector(paste(_:)) { return isEditable && NSPasteboard.general.availableType(from: [.string]) != nil }
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+    override func mouseDown(with event: NSEvent) { if handleMultipleMouseDown(event) { return }; super.mouseDown(with: event); if event.clickCount == 2 { onDoubleClick?() } }
+    override func insertText(_ insertString: Any, replacementRange: NSRange) {
+        guard let selections = multipleSelections else { super.insertText(insertString, replacementRange: replacementRange); return }
+        guard !hasMarkedText(), replacementRange.location == NSNotFound || replacementRange == selectedRange() else { clearAdditionalSelections(); super.insertText(insertString, replacementRange: replacementRange); return }
+        let value = (insertString as? NSAttributedString)?.string ?? (insertString as? String)
+        if let value { replaceMultiple(Array(repeating: value, count: selections.count)) }
+    }
+    override func deleteBackward(_ sender: Any?) { if multipleSelections != nil { deleteMultiple(backwards: true) } else { super.deleteBackward(sender) } }
+    override func deleteForward(_ sender: Any?) { if multipleSelections != nil { deleteMultiple(backwards: false) } else { super.deleteForward(sender) } }
+    override func copy(_ sender: Any?) {
+        guard multipleSelections != nil else { super.copy(sender); return }
+        guard hasMultipleSelectedText, let value = multipleCopyText() else { return }
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(value, forType: .string)
+    }
+    override func cut(_ sender: Any?) {
+        guard multipleSelections != nil else { super.cut(sender); return }
+        guard isEditable, hasMultipleSelectedText else { return }; copy(sender); deleteMultiple(backwards: nil)
+    }
+    override func paste(_ sender: Any?) {
+        guard multipleSelections != nil else { super.paste(sender); return }
+        guard isEditable, let value = NSPasteboard.general.string(forType: .string) else { return }; pasteMultipleText(value)
+    }
+    override func cancelOperation(_ sender: Any?) {
+        if columnSelectionAnchor != nil { columnSelectionAnchor = nil; onMultipleStatus?("列选区起点已取消") }
+        else if multipleSelections != nil { clearAdditionalSelections() } else { super.cancelOperation(sender) }
+    }
+    override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+        guard isEditable else { return false }
+        return super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
+    }
+    override func moveLeft(_ sender: Any?) { if multipleSelections != nil { moveMultipleHorizontally(backwards: true) } else { super.moveLeft(sender) } }
+    override func moveRight(_ sender: Any?) { if multipleSelections != nil { moveMultipleHorizontally(backwards: false) } else { super.moveRight(sender) } }
+    override func doCommand(by selector: Selector) {
+        if multipleSelections != nil && ["deleteWordBackward:", "deleteWordForward:", "deleteToBeginningOfLine:", "deleteToEndOfLine:", "transpose:", "capitalizeWord:", "uppercaseWord:", "lowercaseWord:"].contains(NSStringFromSelector(selector)) { onUnsupportedMultipleCommand?(); return }
+        super.doCommand(by: selector)
+    }
+    override func insertTab(_ sender: Any?) {
+        if let selections = multipleSelections {
+            if hasMultipleSelectedText { onMultipleIndent?(false) }
+            else {
+                let settings = multiIndentation?() ?? IndentationSettings()
+                let values = selections.map { selection -> String in
+                    guard settings.useSpaces else { return "\t" }
+                    let next = settings.spacesToNextStop(in: string as NSString, at: selection.range.location)
+                    return String(repeating: " ", count: settings.width - (settings.width - next + selection.prefix) % settings.width)
+                }
+                replaceMultiple(values)
+            }
+        } else if selectedRange().length > 0, let onIndent { onIndent(false) } else if onPlainTab?() != true { super.insertTab(sender) }
+    }
     override func insertNewline(_ sender: Any?) {
+        if let selections = multipleSelections, !hasMarkedText() { replaceMultiple(selections.map { multiNewline?($0.range.location) ?? "\n" }); return }
         if hasMarkedText() || onNewline?() != true { super.insertNewline(sender) }
     }
-    override func insertBacktab(_ sender: Any?) { if let onIndent { onIndent(true) } else { super.insertBacktab(sender) } }
+    override func insertBacktab(_ sender: Any?) { if multipleSelections != nil { onMultipleIndent?(true) } else if let onIndent { onIndent(true) } else { super.insertBacktab(sender) } }
 }
 
 final class LineRuler: NSRulerView {
@@ -334,12 +422,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let generation = searchNavigationGeneration
         guard let index = documents.firstIndex(where: { $0.id == hit.documentID }) else { completion(false); return }
         let editor = editors[index], snapshot = editor.string
+        let selectionSnapshot = editor.editingSelectionSnapshot
         searchNavigationWorker.submit(after: 0) { [weak self, weak editor] in
             let valid = BufferSearch.canNavigate(hit, text: snapshot)
             DispatchQueue.main.async { [weak self, weak editor] in
                 guard let self, let editor, self.searchNavigationGeneration == generation,
                       let currentIndex = self.documents.firstIndex(where: { $0.id == hit.documentID }), self.editors[currentIndex] === editor,
-                      !cancellation.isCancelled, valid, editor.string.utf16.elementsEqual(snapshot.utf16) else { completion(false); return }
+                      !cancellation.isCancelled, valid, editor.string.utf16.elementsEqual(snapshot.utf16), editor.editingSelectionSnapshot == selectionSnapshot else { completion(false); return }
                 self.tabs.selectTabViewItem(at: currentIndex)
                 editor.setSelectedRange(hit.range); editor.scrollRangeToVisible(hit.range)
                 self.window.makeKeyAndOrderFront(nil); self.window.makeFirstResponder(editor)
@@ -406,6 +495,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         comments.addItem(withTitle: "取消行注释", action: #selector(removeLineComment(_:)), keyEquivalent: "")
         comments.addItem(withTitle: "块注释", action: #selector(addBlockComment(_:)), keyEquivalent: "")
         comments.addItem(withTitle: "取消块注释", action: #selector(removeBlockComment(_:)), keyEquivalent: "")
+        let multiple = NSMenu(title: "多选区与列编辑")
+        let multipleItem = NSMenuItem(title: multiple.title, action: nil, keyEquivalent: ""); multipleItem.submenu = multiple; em.addItem(multipleItem)
+        let nextSelection = multiple.addItem(withTitle: "添加下一个相同文本选区", action: #selector(addNextSelection(_:)), keyEquivalent: "g"); nextSelection.keyEquivalentModifierMask = [.control, .command]
+        multiple.addItem(withTitle: "选中所有相同文本", action: #selector(selectAllOccurrences(_:)), keyEquivalent: "")
+        multiple.addItem(withTitle: "清除附加选区", action: #selector(clearAdditionalSelections(_:)), keyEquivalent: "")
+        let column = multiple.addItem(withTitle: "开始/结束列选区", action: #selector(toggleColumnSelection(_:)), keyEquivalent: "c"); column.keyEquivalentModifierMask = [.option, .command]
+        let help = NSMenuItem(title: "⌘ 单击添加光标；⌥ 拖动选择矩形", action: nil, keyEquivalent: ""); help.isEnabled = false; multiple.addItem(help)
         em.addItem(withTitle: "跳转到匹配括号", action: #selector(goToMatchingBracket(_:)), keyEquivalent: "b")
         em.addItem(withTitle: "跳转到行…", action: #selector(goToLine(_:)), keyEquivalent: "l")
         em.addItem(withTitle: "复制行", action: #selector(duplicateLines(_:)), keyEquivalent: "d")
@@ -540,6 +636,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if editors.indices.contains(current), (editors[current] as? SQLTextView)?.multipleSelections != nil, unsupportedMultipleAction(menuItem.action) { return false }
+
         if menuItem.action == #selector(performBlankOperation(_:)) {
             return BlankOperations.Operation(rawValue: menuItem.tag) != nil && editors.indices.contains(current) && editors[current].isEditable
         }
@@ -714,8 +812,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func zoomIn(_ sender: Any?) { setEditorFontSize(editorFontSize + 1) }
     @objc func zoomOut(_ sender: Any?) { setEditorFontSize(editorFontSize - 1) }
     @objc func resetZoom(_ sender: Any?) { setEditorFontSize(13) }
-    @objc func duplicateLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.duplicate(editor.string, selection: editor.selectedRange()), to: editor) }
-    @objc func deleteLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.delete(editor.string, selection: editor.selectedRange()), to: editor) }
+    @objc func duplicateLines(_ sender: Any?) { guard editors.indices.contains(current), allowSingleSelectionCommand(editors[current]) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.duplicate(editor.string, selection: editor.selectedRange()), to: editor) }
+    @objc func deleteLines(_ sender: Any?) { guard editors.indices.contains(current), allowSingleSelectionCommand(editors[current]) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.delete(editor.string, selection: editor.selectedRange()), to: editor) }
     func menuWillOpen(_ menu: NSMenu) {
         guard menu.identifier?.rawValue == "recentFiles" else { return }
         menu.removeAllItems()
@@ -745,18 +843,18 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if !restoringSession { recentFilesStore?.note(url) }
     }
     @objc func trimTrailingWhitespace(_ sender: Any?) {
-        guard editors.indices.contains(current) else { return }
+        guard editors.indices.contains(current), allowSingleSelectionCommand(editors[current]) else { return }
         let editor = editors[current]
         LineEditor.apply(LineOperations.trimTrailingWhitespace(editor.string, selection: editor.selectedRange()), to: editor)
     }
     @objc func uppercaseSelection(_ sender: Any?) { changeSelectedCase(uppercase: true) }
     @objc func lowercaseSelection(_ sender: Any?) { changeSelectedCase(uppercase: false) }
     func changeSelectedCase(uppercase: Bool) {
-        guard editors.indices.contains(current) else { return }
+        guard editors.indices.contains(current), allowSingleSelectionCommand(editors[current]) else { return }
         let editor = editors[current]
         LineEditor.apply(LineOperations.changeCase(editor.string, selection: editor.selectedRange(), uppercase: uppercase), to: editor)
     }
-    @objc func joinLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.join(editor.string, selection: editor.selectedRange()), to: editor) }
+    @objc func joinLines(_ sender: Any?) { guard editors.indices.contains(current), allowSingleSelectionCommand(editors[current]) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.join(editor.string, selection: editor.selectedRange()), to: editor) }
     @objc func toggleBookmark(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; let line = TextMetrics(editor.string).lineNumber(at: editor.selectedRange().location) - 1; documents[current].bookmarks.toggle(line); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true }
     @objc func copyBookmarkedLines(_ sender: Any?) {
         guard editors.indices.contains(current), !documents[current].bookmarks.lines.isEmpty else { return }
@@ -787,12 +885,12 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if old != doc.bookmarks.positions { let updated = doc.bookmarks.positions; doc.bookmarks.positions = old; restoreBookmarks(updated, document: doc, editor: textView) }
         return true
     }
-    @objc func indentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: false, spacesPerTab: resolvedIndentation(for: editor).width, useSpaces: resolvedIndentation(for: editor).useSpaces), to: editor) }
-    @objc func unindentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: true, spacesPerTab: resolvedIndentation(for: editor).width, useSpaces: resolvedIndentation(for: editor).useSpaces), to: editor) }
-    @objc func moveLinesUp(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: true), to: editor) }
-    @objc func moveLinesDown(_ sender: Any?) { guard editors.indices.contains(current) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: false), to: editor) }
+    @objc func indentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; if indentMultipleSelections(remove: false) { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: false, spacesPerTab: resolvedIndentation(for: editor).width, useSpaces: resolvedIndentation(for: editor).useSpaces), to: editor) }
+    @objc func unindentLines(_ sender: Any?) { guard editors.indices.contains(current) else { return }; if indentMultipleSelections(remove: true) { return }; let editor = editors[current]; LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: true, spacesPerTab: resolvedIndentation(for: editor).width, useSpaces: resolvedIndentation(for: editor).useSpaces), to: editor) }
+    @objc func moveLinesUp(_ sender: Any?) { guard editors.indices.contains(current), allowSingleSelectionCommand(editors[current]) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: true), to: editor) }
+    @objc func moveLinesDown(_ sender: Any?) { guard editors.indices.contains(current), allowSingleSelectionCommand(editors[current]) else { return }; let editor = editors[current]; LineEditor.apply(LineOperations.move(editor.string, selection: editor.selectedRange(), up: false), to: editor) }
     @objc func completeCurrentWord(_ sender: Any?) {
-        guard editors.indices.contains(current), editors[current].isEditable else { return }
+        guard editors.indices.contains(current), editors[current].isEditable, allowSingleSelectionCommand(editors[current]) else { return }
         editors[current].complete(sender)
     }
     @objc func sortLines(_ sender: NSMenuItem) {
@@ -804,7 +902,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         applyBlankOperation(operation)
     }
     func applyBlankOperation(_ operation: BlankOperations.Operation) {
-        guard editors.indices.contains(current), editors[current].isEditable else { return }
+        guard editors.indices.contains(current), editors[current].isEditable, allowSingleSelectionCommand(editors[current]) else { return }
         let editor = editors[current], text = editor.string, selection = editor.selectedRange()
         let settings = resolvedIndentation(for: editor)
         blankGeneration += 1
@@ -815,7 +913,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             DispatchQueue.main.async { [weak self, weak editor] in
                 guard let self, self.blankGeneration == generation else { return }
                 guard let editor, self.editors.indices.contains(self.current), self.editors[self.current] === editor,
-                      editor.isEditable, editor.string == text, editor.selectedRange() == selection,
+                      editor.isEditable, editor.string == text, editor.selectedRange() == selection, (editor as? SQLTextView)?.multipleSelections == nil,
                       self.resolvedIndentation(for: editor) == settings else { self.updateStatus(); return }
                 LineEditor.apply(edit, to: editor)
                 self.updateStatus()
@@ -827,7 +925,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func removeDuplicateLines(_ sender: Any?) { applyLineOrdering(.removeDuplicates) }
     @objc func removeConsecutiveDuplicateLines(_ sender: Any?) { applyLineOrdering(.removeConsecutiveDuplicates) }
     func applyLineOrdering(_ operation: LineOrdering.Operation) {
-        guard editors.indices.contains(current), editors[current].isEditable else { return }
+        guard editors.indices.contains(current), editors[current].isEditable, allowSingleSelectionCommand(editors[current]) else { return }
         let editor = editors[current], text = editor.string, selection = editor.selectedRange()
         let locale = Locale.current
         lineOrderingGeneration += 1
@@ -838,7 +936,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             DispatchQueue.main.async { [weak self, weak editor] in
                 guard let self, self.lineOrderingGeneration == generation else { return }
                 guard let editor, self.editors.indices.contains(self.current), self.editors[self.current] === editor,
-                      editor.isEditable, editor.string == text, editor.selectedRange() == selection else { self.updateStatus(); return }
+                      editor.isEditable, editor.string == text, editor.selectedRange() == selection, (editor as? SQLTextView)?.multipleSelections == nil else { self.updateStatus(); return }
                 switch result {
                 case .success(let edit): LineEditor.apply(edit, to: editor); self.updateStatus()
                 case .failure(let error):
@@ -849,7 +947,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         }
     }
     func applyLineComment(_ action: CommentOperations.LineAction) {
-        guard editors.indices.contains(current), editors[current].isEditable else { return }
+        guard editors.indices.contains(current), editors[current].isEditable, allowSingleSelectionCommand(editors[current]) else { return }
         let editor = editors[current]
         LineEditor.apply(CommentOperations.lines(editor.string, selection: editor.selectedRange(), language: documents[current].language, action: action), to: editor)
     }
@@ -857,7 +955,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func addLineComment(_ sender: Any?) { applyLineComment(.add) }
     @objc func removeLineComment(_ sender: Any?) { applyLineComment(.remove) }
     func applyBlockComment(remove: Bool) {
-        guard editors.indices.contains(current), editors[current].isEditable else { return }
+        guard editors.indices.contains(current), editors[current].isEditable, allowSingleSelectionCommand(editors[current]) else { return }
         let editor = editors[current], text = editor.string, selection = editor.selectedRange(), language = documents[current].language
         commentGeneration += 1
         let generation = commentGeneration
@@ -870,7 +968,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             DispatchQueue.main.async { [weak self, weak editor] in
                 guard let self, let editor, self.commentGeneration == generation,
                       self.editors.indices.contains(self.current), self.editors[self.current] === editor,
-                      editor.isEditable, editor.string == text, editor.selectedRange() == selection,
+                      editor.isEditable, editor.string == text, editor.selectedRange() == selection, (editor as? SQLTextView)?.multipleSelections == nil,
                       self.documents[self.current].language == language else { return }
                 LineEditor.apply(edit, to: editor)
             }
@@ -888,6 +986,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard editors.indices.contains(current) else { return }
         let editor = editors[current], text = editor.string, selection = editor.selectedRange()
         let language = documents[current].language
+        let selectionSnapshot = editor.editingSelectionSnapshot
         bracketGeneration += 1
         let generation = bracketGeneration
         bracketWorker.submit(after: 0) { [weak self, weak editor] in
@@ -895,7 +994,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             DispatchQueue.main.async { [weak self, weak editor] in
                 guard let self, let editor, self.bracketGeneration == generation,
                       self.editors.indices.contains(self.current), self.editors[self.current] === editor,
-                      editor.string == text, editor.selectedRange() == selection,
+                      editor.string == text, editor.selectedRange() == selection, editor.editingSelectionSnapshot == selectionSnapshot,
                       self.documents[self.current].language == language else { return }
                 guard let match else { self.status.stringValue = "没有匹配的括号"; return }
                 editor.setSelectedRange(match)
@@ -927,6 +1026,17 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let doc = Document(); documents.append(doc)
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.autoresizingMask = [.width, .height]
         let editor = SQLTextView(frame: scroll.bounds); editor.isRichText = false; editor.isAutomaticQuoteSubstitutionEnabled = false; editor.isAutomaticDashSubstitutionEnabled = false; editor.isAutomaticTextReplacementEnabled = false
+        editor.multiIndentation = { [weak self, weak editor] in guard let self, let editor else { return IndentationSettings() }; return self.resolvedIndentation(for: editor) }
+        editor.multiNewline = { [weak self, weak editor] position in guard let self, let editor else { return "\n" }; return AutoIndentation.insertion(in: editor.string as NSString, at: position, enabled: self.autoIndentEnabled) ?? "\n" }
+        editor.onMultipleIndent = { [weak self, weak editor] remove in _ = self?.indentMultipleSelections(remove: remove, editor: editor) }
+        editor.captureMultiBookmarks = { [weak doc] in doc?.bookmarks.positions ?? [:] }
+        editor.restoreMultiBookmarks = { [weak doc, weak editor] positions in doc?.bookmarks.positions = positions; editor?.enclosingScrollView?.verticalRulerView?.needsDisplay = true }
+        editor.remapMultiBookmarks = { [weak doc] old, changes, result in doc?.bookmarks.apply(old: old, changes: changes, result: result) }
+        editor.onMultiSelectionChanged = { [weak self, weak editor] in guard let self, let editor else { return }; if editor.multipleSelections != nil { self.clearSQLHighlight(editor) }; self.updateStatus() }
+        editor.onUnsupportedMultipleCommand = { [weak self] in self?.status.stringValue = "此命令暂不支持多选区，可按 Esc 保留首个选区后操作" }
+        editor.onMultipleStatus = { [weak self] value in self?.status.stringValue = value }
+        editor.multiMetrics = { [weak doc] in doc?.metrics }
+        editor.multiRevision = { [weak doc] in doc?.metricsGeneration ?? 0 }
         editor.onDoubleClick = { [weak self, weak editor] in guard let self, let editor else { return }; self.highlightSQL(editor, allowValue: true) }
         editor.onIndent = { [weak self, weak editor] remove in guard let self, let editor else { return }; let settings = self.resolvedIndentation(for: editor); LineEditor.apply(LineOperations.indent(editor.string, selection: editor.selectedRange(), remove: remove, spacesPerTab: settings.width, useSpaces: settings.useSpaces), to: editor) }
         editor.onNewline = { [weak self, weak editor] in
@@ -1146,6 +1256,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             guard confirmClose(index) else { return }
         }
         for index in targets.reversed() {
+            editors[index].undoManager?.removeAllActions()
             tabs.removeTabViewItem(tabs.tabViewItem(at: index))
             documents.remove(at: index)
             editors.remove(at: index)
@@ -1226,13 +1337,15 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         }
         refresh(); scheduleRecovery(); return unassociated
     }
-    func textViewDidChangeSelection(_ notification: Notification) { if let editor = notification.object as? NSTextView { highlightSQL(editor, allowValue: false) }; updateStatus() }
+    func textViewDidChangeSelection(_ notification: Notification) { if let editor = notification.object as? NSTextView { if (editor as? SQLTextView)?.multipleSelections != nil { clearSQLHighlight(editor) } else { highlightSQL(editor, allowValue: false) } }; updateStatus() }
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) { for editor in editors { clearSQLHighlight(editor) }; updateStatus(); checkCurrentFileForChanges() }
     func refresh() { for i in documents.indices { tabs.tabViewItem(at: i).label = documents[i].title }; updateStatus(); updateFileMonitoring() }
     func updateStatus() {
         guard documents.indices.contains(current), editors.indices.contains(current) else { return }
         let editor = editors[current], document = documents[current], text = editor.string as NSString, selected = editor.selectedRange()
-        let mode = editor.isEditable ? "INS" : "只读"
+        let selections = (editor as? SQLTextView)?.multipleSelections
+        let selectionMode = selections.map { "    多选区：\($0.count)" } ?? ""
+        let mode = (editor.isEditable ? "INS" : "只读") + selectionMode
         guard let metrics = document.metrics, metrics.length == text.length else {
             status.stringValue = "  \(document.language.rawValue)       |       长度：\(text.length)    行列统计中…       |       \(TextFileCodec.label(document.format))       |       \(mode)"
             return

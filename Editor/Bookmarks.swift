@@ -59,6 +59,26 @@ struct Bookmarks {
         guard removedHasNewline || insertedHasNewline || touchesCRLFBoundary else { return }
         remap(old: old, range: range, replacement: replacement)
     }
+    mutating func apply(old: String, changes: [MultiSelection.Change], result: String) {
+        guard !positions.isEmpty else { return }
+        let before = TextMetrics(old), after = TextMetrics(result)
+        let replacementMetrics = changes.map { TextMetrics($0.replacement) }
+        for (id, line) in positions {
+            guard before.starts.indices.contains(line) else { positions.removeValue(forKey: id); continue }
+            let offset = before.starts[line]
+            var delta = 0, target: Int?
+            for (index, change) in changes.enumerated() {
+                if offset < change.range.location { break }
+                if offset < NSMaxRange(change.range) {
+                    let relative = min(max(0, line - (before.lineNumber(at: change.range.location) - 1)), replacementMetrics[index].starts.count - 1)
+                    target = change.range.location + delta + replacementMetrics[index].starts[relative]
+                    break
+                }
+                delta += change.replacement.utf16.count - change.range.length
+            }
+            positions[id] = after.lineNumber(at: target ?? (offset + delta)) - 1
+        }
+    }
     // Kept separate so tests can compare the fast path against the full mapping.
     mutating func remap(old: String, range: NSRange, replacement: String) {
         let text = old as NSString

@@ -1,0 +1,173 @@
+import Foundation
+
+enum MultiSelection {
+    struct Selection: Equatable {
+        var range: NSRange
+        var prefix = 0
+        var suffix = 0
+        var columns: Range<Int>?
+        init(_ range: NSRange, prefix: Int = 0, suffix: Int = 0, columns: Range<Int>? = nil) {
+            self.range = range; self.prefix = prefix; self.suffix = suffix; self.columns = columns
+        }
+    }
+    struct Change { let range: NSRange; let replacement: String }
+    struct Plan { let range: NSRange; let replacement: String; let selections: [Selection]; let changes: [Change]; let inverse: [Change] }
+    private struct Piece { let range: NSRange; let replacement: String; let caret: Int; let padding: Int }
+    static func normalize(_ selections: [Selection], length: Int) -> [Selection]? {
+        guard !selections.isEmpty, selections.allSatisfy({ $0.range.location != NSNotFound && $0.range.location >= 0 && $0.range.length >= 0 && $0.range.location <= length && $0.range.length <= length - $0.range.location && $0.prefix >= 0 && $0.suffix >= 0 }) else { return nil }
+        var result: [Selection] = []
+        for selection in selections.sorted(by: { $0.range.location == $1.range.location ? $0.range.length < $1.range.length : $0.range.location < $1.range.location }) {
+            if let previous = result.last, NSMaxRange(previous.range) > selection.range.location || (NSMaxRange(previous.range) == selection.range.location && (previous.range.length == 0 || selection.range.length == 0)) {
+                if previous == selection { continue }
+                result[result.count - 1] = Selection(NSRange(location: previous.range.location, length: max(NSMaxRange(previous.range), NSMaxRange(selection.range)) - previous.range.location))
+            } else { result.append(selection) }
+        }
+        return result
+    }
+    static func replacing(_ string: String, selections: [Selection], values: [String]) -> Plan? {
+        guard selections.count == values.count else { return nil }
+        let pieces = zip(selections, values).map { selection, value in
+            Piece(range: selection.range, replacement: String(repeating: " ", count: selection.prefix) + value + String(repeating: " ", count: selection.suffix), caret: selection.prefix + value.utf16.count, padding: 0)
+        }
+        return build(string, pieces: pieces)
+    }
+    static func deleting(_ string: String, selections: [Selection], backwards: Bool?, tabWidth: Int = 4) -> Plan? {
+        let text = string as NSString
+        guard normalize(selections, length: text.length) != nil else { return nil }
+        let pieces = selections.map { selection -> Piece in
+            if selection.columns?.isEmpty == true && selection.range.length > 0 {
+                let prefix = max(0, selection.prefix - (backwards == true ? 1 : 0))
+                let suffix = max(0, selection.suffix - (backwards == false ? 1 : 0))
+                return Piece(range: selection.range, replacement: String(repeating: " ", count: prefix + suffix), caret: prefix, padding: 0)
+            }
+            if selection.range.length > 0 {
+                return Piece(range: selection.range, replacement: String(repeating: " ", count: selection.prefix + selection.suffix), caret: selection.prefix, padding: 0)
+            }
+            if selection.prefix > 0 {
+                return Piece(range: selection.range, replacement: "", caret: 0, padding: backwards == true ? selection.prefix - 1 : selection.prefix)
+            }
+            var range = selection.range
+            if backwards == true && range.location > 0 { range = text.rangeOfComposedCharacterSequence(at: range.location - 1) }
+            else if backwards == false && range.location < text.length { range = text.rangeOfComposedCharacterSequence(at: range.location) }
+            return Piece(range: range, replacement: "", caret: 0, padding: 0)
+        }
+        return build(string, pieces: pieces)
+    }
+    private static func build(_ string: String, pieces: [Piece]) -> Plan? {
+        let text = string as NSString
+        guard !pieces.isEmpty else { return nil }
+        var previousEnd = 0
+        for piece in pieces {
+            guard piece.range.location != NSNotFound, piece.range.location >= previousEnd, piece.range.length >= 0, piece.range.location <= text.length, piece.range.length <= text.length - piece.range.location else { return nil }
+            previousEnd = NSMaxRange(piece.range)
+        }
+        let range = NSRange(location: pieces[0].range.location, length: NSMaxRange(pieces.last!.range) - pieces[0].range.location)
+        let result = NSMutableString(capacity: min(range.length, 64_000))
+        var position = range.location
+        var delta = 0, selections: [Selection] = [], changes: [Change] = [], inverse: [Change] = []
+        for piece in pieces {
+            result.append(text.substring(with: NSRange(location: position, length: piece.range.location - position)))
+            result.append(piece.replacement)
+            position = NSMaxRange(piece.range)
+            selections.append(Selection(NSRange(location: piece.range.location + delta + piece.caret, length: 0), prefix: piece.padding))
+            if !piece.replacement.utf8.elementsEqual(text.substring(with: piece.range).utf8) {
+                changes.append(Change(range: piece.range, replacement: piece.replacement))
+                inverse.append(Change(range: NSRange(location: piece.range.location + delta, length: piece.replacement.utf16.count), replacement: text.substring(with: piece.range)))
+            }
+            delta += piece.replacement.utf16.count - piece.range.length
+        }
+        guard let normalized = normalize(selections, length: text.length + delta) else { return nil }
+        return Plan(range: range, replacement: result as String, selections: normalized, changes: changes, inverse: inverse)
+    }
+    static func rectangle(_ string: String, firstLine: Int, lastLine: Int, columns: Range<Int>, tabWidth: Int) -> [Selection] {
+        let text = string as NSString, metrics = TextMetrics(string), width = min(16, max(1, tabWidth))
+        guard firstLine >= 0, lastLine >= firstLine, lastLine < metrics.starts.count, columns.lowerBound >= 0 else { return [] }
+        return (firstLine...lastLine).map { line in
+            let start = metrics.starts[line], end = line + 1 < metrics.starts.count ? metrics.starts[line + 1] : text.length
+            var contentEnd = end
+            while contentEnd > start && (text.character(at: contentEnd - 1) == 10 || text.character(at: contentEnd - 1) == 13) { contentEnd -= 1 }
+            let body = text.substring(with: NSRange(location: start, length: contentEnd - start))
+            var column = 0, offset = start
+            var left: (Int, Int)?, right: (Int, Int)?
+            for character in body {
+                let nextColumn = column + (character == "\t" ? width - column % width : 1)
+                let nextOffset = offset + String(character).utf16.count
+                if left == nil && columns.lowerBound < nextColumn {
+                    left = (offset, columns.lowerBound - column)
+                }
+                if right == nil && columns.upperBound <= nextColumn {
+                    right = columns.upperBound == column ? (offset, 0) : (nextOffset, nextColumn - columns.upperBound)
+                }
+                offset = nextOffset; column = nextColumn
+            }
+            let lower = left ?? (contentEnd, max(0, columns.lowerBound - column))
+            if columns.isEmpty {
+                // A caret inside a tab replaces that tab while retaining its right-hand cells.
+                if lower.0 < contentEnd && text.character(at: lower.0) == 9 && lower.1 > 0 {
+                    let prefix = text.substring(with: NSRange(location: start, length: lower.0 - start))
+                    var tabColumn = 0
+                    for character in prefix { tabColumn += character == "\t" ? width - tabColumn % width : 1 }
+                    return Selection(NSRange(location: lower.0, length: 1), prefix: lower.1, suffix: width - tabColumn % width - lower.1, columns: columns)
+                }
+                return Selection(NSRange(location: lower.0, length: 0), prefix: lower.1, columns: columns)
+            }
+            let upper = right ?? (contentEnd, 0)
+            return Selection(NSRange(location: lower.0, length: max(0, upper.0 - lower.0)), prefix: lower.1, suffix: upper.1, columns: columns)
+        }
+    }
+}
+
+extension MultiSelection {
+    static func indent(_ string: String, selections: [Selection], remove: Bool, settings: IndentationSettings) -> Plan? {
+        let text = string as NSString, metrics = TextMetrics(string)
+        guard normalize(selections, length: text.length) != nil else { return nil }
+        var starts: Set<Int> = []
+        for selection in selections {
+            let first = metrics.lineNumber(at: selection.range.location) - 1
+            let last = metrics.lineNumber(at: selection.range.length == 0 ? selection.range.location : NSMaxRange(selection.range) - 1) - 1
+            for line in first...last { starts.insert(metrics.starts[line]) }
+        }
+        var pieces: [Piece] = [], shifts: [Int: Int] = [:]
+        for start in starts.sorted() {
+            if remove {
+                var count = 0, columns = 0
+                if start < text.length && text.character(at: start) == 9 { count = 1; columns = settings.width }
+                else { while count < settings.width && start + count < text.length && text.character(at: start + count) == 32 { count += 1 }; columns = count }
+                if count > 0 { pieces.append(Piece(range: NSRange(location: start, length: count), replacement: "", caret: 0, padding: 0)); shifts[start] = -columns }
+            } else {
+                let value = settings.useSpaces ? String(repeating: " ", count: settings.width) : "\t"
+                pieces.append(Piece(range: NSRange(location: start, length: 0), replacement: value, caret: value.utf16.count, padding: 0)); shifts[start] = settings.width
+            }
+        }
+        guard let plan = build(string, pieces: pieces) else { return nil }
+        let changed = text.replacingCharacters(in: plan.range, with: plan.replacement) as NSString
+        let newMetrics = TextMetrics(changed as String)
+        func mapped(_ point: Int, includeInsertion: Bool) -> Int {
+            var delta = 0
+            for change in plan.changes {
+                if point < change.range.location { break }
+                if change.range.length == 0 {
+                    if point > change.range.location || includeInsertion { delta += change.replacement.utf16.count }
+                } else if point < NSMaxRange(change.range) { return change.range.location + delta }
+                else { delta += change.replacement.utf16.count - change.range.length }
+            }
+            return point + delta
+        }
+        let result = selections.map { selection -> Selection in
+            let line = metrics.lineNumber(at: selection.range.location) - 1
+            if let columns = selection.columns {
+                let shift = shifts[metrics.starts[line]] ?? 0
+                let newColumns = max(0, columns.lowerBound + shift)..<max(0, columns.upperBound + shift)
+                let start = newMetrics.starts[line], end = line + 1 < newMetrics.starts.count ? newMetrics.starts[line + 1] : changed.length
+                let body = changed.substring(with: NSRange(location: start, length: end - start))
+                var fresh = rectangle(body, firstLine: 0, lastLine: 0, columns: newColumns, tabWidth: settings.width)[0]
+                fresh.range.location += start
+                return fresh
+            }
+            let start = mapped(selection.range.location, includeInsertion: selection.range.length == 0), end = mapped(NSMaxRange(selection.range), includeInsertion: false)
+            return Selection(NSRange(location: start, length: selection.range.length == 0 ? 0 : max(0, end - start)), prefix: selection.prefix)
+        }
+        guard let normalized = normalize(result, length: changed.length) else { return nil }
+        return Plan(range: plan.range, replacement: plan.replacement, selections: normalized, changes: plan.changes, inverse: plan.inverse)
+    }
+}

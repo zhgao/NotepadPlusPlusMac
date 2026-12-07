@@ -1,0 +1,206 @@
+import AppKit
+
+// SQLTextView keeps native single-selection editing; these helpers own additional selections.
+extension SQLTextView {
+    struct MultiEditRecord {
+        let range: NSRange
+        let before: String
+        let after: String
+        let beforeSelections: [MultiSelection.Selection]
+        let afterSelections: [MultiSelection.Selection]
+        let beforeBookmarks: [UUID: Int]
+        let afterBookmarks: [UUID: Int]
+        let changes: [MultiSelection.Change]
+        let inverse: [MultiSelection.Change]
+    }
+    var editingSelections: [MultiSelection.Selection] { multipleSelections ?? [MultiSelection.Selection(selectedRange())] }
+    func setEditingSelections(_ selections: [MultiSelection.Selection]) {
+        guard let normalized = MultiSelection.normalize(selections, length: (string as NSString).length), let first = normalized.first else { return }
+        guard normalized.count <= 1_000 else { onMultipleStatus?("多选区暂支持最多 1000 处，请缩小范围"); return }
+        columnSelectionAnchor = nil
+        updatingMultipleSelections = true
+        multipleSelections = normalized.count > 1 || normalized.contains(where: { $0.prefix > 0 || $0.suffix > 0 || $0.columns != nil }) ? normalized : nil
+        setSelectedRange(first.columns == nil ? first.range : NSRange(location: first.range.location, length: 0))
+        updatingMultipleSelections = false
+        needsDisplay = true
+        onMultiSelectionChanged?()
+    }
+    func clearAdditionalSelections() {
+        let selection = editingSelections.first!
+        let first = selection.columns?.isEmpty == true ? NSRange(location: selection.range.location, length: 0) : selection.range
+        multipleSelections = nil
+        setSelectedRange(first)
+        needsDisplay = true
+        onMultiSelectionChanged?()
+    }
+    func replaceMultiple(_ values: [String]) {
+        guard isEditable, let selections = multipleSelections, let plan = MultiSelection.replacing(string, selections: selections, values: values) else { return }
+        applyMultiple(plan, beforeSelections: selections)
+    }
+    func deleteMultiple(backwards: Bool?) {
+        guard isEditable, let selections = multipleSelections, let plan = MultiSelection.deleting(string, selections: selections, backwards: backwards) else { return }
+        applyMultiple(plan, beforeSelections: selections)
+    }
+    func applyMultiple(_ plan: MultiSelection.Plan, beforeSelections: [MultiSelection.Selection]) {
+        guard isEditable else { return }
+        if plan.changes.isEmpty { setEditingSelections(plan.selections); return }
+        let original = string, oldSpan = (original as NSString).substring(with: plan.range), oldMarks = captureMultiBookmarks?() ?? [:]
+        breakUndoCoalescing()
+        guard performMultipleChange(range: plan.range, replacement: plan.replacement, changes: plan.changes, selections: plan.selections, bookmarks: nil) else { return }
+        let record = MultiEditRecord(range: plan.range, before: oldSpan, after: plan.replacement, beforeSelections: beforeSelections, afterSelections: plan.selections, beforeBookmarks: oldMarks, afterBookmarks: captureMultiBookmarks?() ?? [:], changes: plan.changes, inverse: plan.inverse)
+        undoManager?.registerUndo(withTarget: self) { view in view.replayMultiple(record, forwards: false) }
+        undoManager?.setActionName("多选区编辑")
+        breakUndoCoalescing()
+    }
+    private func replayMultiple(_ record: MultiEditRecord, forwards: Bool) {
+        guard isEditable else { return }
+        let range = NSRange(location: record.range.location, length: forwards ? record.before.utf16.count : record.after.utf16.count)
+        guard NSMaxRange(range) <= (string as NSString).length else { return }
+        guard performMultipleChange(range: range, replacement: forwards ? record.after : record.before, changes: forwards ? record.changes : record.inverse, selections: forwards ? record.afterSelections : record.beforeSelections, bookmarks: forwards ? record.afterBookmarks : record.beforeBookmarks) else { return }
+        undoManager?.registerUndo(withTarget: self) { view in view.replayMultiple(record, forwards: !forwards) }
+    }
+    private func performMultipleChange(range: NSRange, replacement: String, changes: [MultiSelection.Change], selections: [MultiSelection.Selection], bookmarks: [UUID: Int]?) -> Bool {
+        let original = string, liveMarks = captureMultiBookmarks?() ?? [:]
+        undoManager?.disableUndoRegistration()
+        defer { undoManager?.enableUndoRegistration() }
+        updatingMultipleSelections = true
+        defer { updatingMultipleSelections = false }
+        guard shouldChangeText(in: range, replacementString: replacement), let storage = textStorage else { restoreMultiBookmarks?(liveMarks); return false }
+        storage.replaceCharacters(in: range, with: replacement)
+        didChangeText()
+        restoreMultiBookmarks?(liveMarks)
+        remapMultiBookmarks?(original, changes, string)
+        if let bookmarks {
+            var mapped = captureMultiBookmarks?() ?? [:]
+            for (id, line) in bookmarks where mapped[id] != nil { mapped[id] = line }
+            restoreMultiBookmarks?(mapped)
+        }
+        setEditingSelections(selections)
+        if let first = selections.first { scrollRangeToVisible(first.range) }
+        return true
+    }
+    func drawAdditionalSelections() {
+        guard let selections = multipleSelections, let layout = layoutManager, let container = textContainer else { return }
+        let visibleGlyphs = layout.glyphRange(forBoundingRect: visibleRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y), in: container)
+        let visibleCharacters = layout.characterRange(forGlyphRange: visibleGlyphs, actualGlyphRange: nil)
+        let space = (" " as NSString).size(withAttributes: [.font: font ?? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)]).width
+        for (index, selection) in selections.enumerated() {
+            if NSMaxRange(selection.range) < visibleCharacters.location || selection.range.location > NSMaxRange(visibleCharacters) { continue }
+            if let columns = selection.columns {
+                guard let rect = caretRectangle(at: selection.range.location) else { continue }
+                let x = rect.minX + CGFloat(selection.prefix) * space
+                if columns.isEmpty { insertionPointColor.setFill(); NSRect(x: x, y: rect.minY, width: 1.5, height: rect.height).fill() }
+                else {
+                    let end = caretRectangle(at: NSMaxRange(selection.range))?.minX ?? x
+                    let width = selection.range.length == 0 ? CGFloat(columns.count) * space : max(1, end - CGFloat(selection.suffix) * space - x)
+                    NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35).setFill(); NSRect(x: x, y: rect.minY, width: width, height: rect.height).fill()
+                }
+            } else if selection.range.length == 0 {
+                if index == 0 && selection.prefix == 0 { continue }
+                if var rect = caretRectangle(at: selection.range.location) { rect.origin.x += CGFloat(selection.prefix) * space; rect.size.width = 1.5; insertionPointColor.setFill(); rect.fill() }
+            } else if index > 0 {
+                let glyphs = layout.glyphRange(forCharacterRange: selection.range, actualCharacterRange: nil)
+                NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35).setFill()
+                layout.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { [self] rect, _ in
+                    rect.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y).fill()
+                }
+            }
+        }
+    }
+    private func caretRectangle(at location: Int) -> NSRect? {
+        guard let window else { return nil }
+        let screen = firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil)
+        guard screen.height > 0 else { return nil }
+        return convert(window.convertFromScreen(screen), from: nil)
+    }
+    func handleMultipleMouseDown(_ event: NSEvent) -> Bool {
+        if event.modifierFlags.contains(.command) {
+            let point = convert(event.locationInWindow, from: nil), position = characterIndexForInsertion(at: point)
+            var selections = editingSelections
+            if let index = selections.firstIndex(where: { $0.range.location == position && $0.range.length == 0 }), selections.count > 1 { selections.remove(at: index) }
+            else { selections.append(MultiSelection.Selection(NSRange(location: position, length: 0))) }
+            window?.makeFirstResponder(self); setEditingSelections(selections)
+            return true
+        }
+        if event.modifierFlags.contains(.option), let window {
+            guard textContainer?.widthTracksTextView != true else { onMultipleStatus?("列拖选暂需关闭自动换行；仍可用 ⌘ 单击添加光标"); return true }
+            let start = convert(event.locationInWindow, from: nil)
+            let text = string as NSString
+            let cached = multiMetrics?()
+            let metrics = cached?.length == text.length ? cached! : TextMetrics(string)
+            let revision = multiRevision?()
+            func select(to point: NSPoint) {
+                guard multiRevision?() == revision else { onMultipleStatus?("文档已改变，已停止列拖选"); return }
+                let first = metrics.lineNumber(at: characterIndexForInsertion(at: start)) - 1
+                let last = metrics.lineNumber(at: characterIndexForInsertion(at: point)) - 1
+                guard abs(last - first) < 1_000 else { onMultipleStatus?("列选择暂支持最多 1000 行，请缩小范围"); return }
+                let space = max(1, (" " as NSString).size(withAttributes: [.font: font ?? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)]).width)
+                let left = min(start.x, point.x), right = max(start.x, point.x)
+                let selections = (min(first, last)...max(first, last)).compactMap { line -> MultiSelection.Selection? in
+                    let lineStart = metrics.starts[line]
+                    var lineEnd = line + 1 < metrics.starts.count ? metrics.starts[line + 1] : text.length
+                    while lineEnd > lineStart && (text.character(at: lineEnd - 1) == 10 || text.character(at: lineEnd - 1) == 13) { lineEnd -= 1 }
+                    guard let row = caretRectangle(at: lineStart), let endRect = caretRectangle(at: lineEnd) else { return nil }
+                    let a = min(lineEnd, max(lineStart, characterIndexForInsertion(at: NSPoint(x: left, y: row.midY))))
+                    let b = min(lineEnd, max(a, characterIndexForInsertion(at: NSPoint(x: right, y: row.midY))))
+                    let padding = left > endRect.minX ? max(0, Int(((left - endRect.minX) / space).rounded())) : 0
+                    return MultiSelection.Selection(NSRange(location: a, length: b - a), prefix: padding)
+                }
+                setEditingSelections(selections)
+                displayIfNeeded()
+            }
+            window.makeFirstResponder(self); select(to: start)
+            while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+                let point = convert(next.locationInWindow, from: nil); select(to: point)
+                if next.type == .leftMouseUp { break }
+                autoscroll(with: next)
+            }
+            return true
+        }
+        if multipleSelections != nil { clearAdditionalSelections() }
+        return false
+    }
+    func multipleCopyText() -> String? {
+        guard let selections = multipleSelections else { return nil }
+        let text = string as NSString
+        return selections.map { selection in
+            if let columns = selection.columns {
+                let line = text.lineRange(for: NSRange(location: selection.range.location, length: 0))
+                let body = text.substring(with: line).trimmingCharacters(in: .newlines)
+                let width = multiIndentation?().width ?? 4
+                var expanded = "", column = 0
+                for character in body { if character == "\t" { let count = width - column % width; expanded += String(repeating: " ", count: count); column += count } else { expanded.append(character); column += 1 } }
+                if expanded.count < columns.upperBound { expanded += String(repeating: " ", count: columns.upperBound - expanded.count) }
+                return String(expanded.dropFirst(columns.lowerBound).prefix(columns.count))
+            }
+            return text.substring(with: selection.range)
+        }.joined(separator: "\n")
+    }
+}
+
+extension SQLTextView {
+    var hasMultipleSelectedText: Bool {
+        editingSelections.contains { selection in selection.columns.map { !$0.isEmpty } ?? (selection.range.length > 0) }
+    }
+    func pasteMultipleText(_ value: String) {
+        guard let selections = multipleSelections else { return }
+        var lines = LineEnding.convert(value, to: .unix).components(separatedBy: "\n")
+        if lines.count == selections.count + 1 && lines.last == "" { lines.removeLast() }
+        replaceMultiple(lines.count == selections.count ? lines : Array(repeating: value, count: selections.count))
+    }
+    func moveMultipleHorizontally(backwards: Bool) {
+        guard let selections = multipleSelections else { return }
+        let text = string as NSString
+        setEditingSelections(selections.map { selection in
+            if selection.prefix > 0 && selection.range.length == 0 {
+                return MultiSelection.Selection(selection.range, prefix: max(0, selection.prefix + (backwards ? -1 : 1)))
+            }
+            let position: Int
+            if selection.range.length > 0 { position = backwards ? selection.range.location : NSMaxRange(selection.range) }
+            else if backwards && selection.range.location > 0 { position = text.rangeOfComposedCharacterSequence(at: selection.range.location - 1).location }
+            else if !backwards && selection.range.location < text.length { position = NSMaxRange(text.rangeOfComposedCharacterSequence(at: selection.range.location)) }
+            else { position = selection.range.location }
+            return MultiSelection.Selection(NSRange(location: position, length: 0))
+        })
+    }
+}

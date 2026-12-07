@@ -174,6 +174,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         let texts = editors.map(\.string)
         let queryText = query.stringValue, searchOptions = options
         let selection = active.selectedRange()
+        let selectionSnapshot = active.editingSelectionSnapshot
         let previousZero = lastEditor === active && lastQuery == queryText && selection == lastZero ? lastZero : nil
         let cancellation = SearchCancellation()
         acrossCancellation = cancellation
@@ -186,7 +187,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
                 let currentEditors = self.allEditors()
                 let unchanged = currentEditors.count == editors.count && zip(currentEditors, editors).allSatisfy { $0 === $1 }
                 guard unchanged, zip(currentEditors, texts).allSatisfy({ $0.string == $1 }),
-                      self.editor() === active, active.selectedRange() == selection,
+                      self.editor() === active, active.selectedRange() == selection, active.editingSelectionSnapshot == selectionSnapshot,
                       self.query.stringValue == queryText,
                       self.options.regex == searchOptions.regex,
                       self.options.caseSensitive == searchOptions.caseSensitive,
@@ -219,6 +220,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     @objc private func replace(_ sender: Any?) {
         invalidateAcross()
         guard let editor = editor() else { return }
+        guard (editor as? SQLTextView)?.multipleSelections == nil else { message.stringValue = "多选区请直接输入替换，或使用全部替换"; return }
         do {
             let text = editor.string, range = editor.selectedRange(), expression = try SearchEngine.expression(query.stringValue, options: options)
             let all = expression.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length))
