@@ -108,6 +108,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     private var highlightGeneration = 0
     private let bracketWorker = LatestWorkQueue()
     private var bracketGeneration = 0
+    private let commentWorker = LatestWorkQueue()
+    private var commentGeneration = 0
     private let sqlWorker = LatestWorkQueue()
     private let recoveryQueue = DispatchQueue(label: "notepadmac.recovery")
     private let recoveryID = UUID().uuidString
@@ -321,6 +323,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "高级查找与正则替换…", action: #selector(showAdvancedFind(_:)), keyEquivalent: "h")
         em.addItem(withTitle: "在文件夹中查找…", action: #selector(showFilesSearch(_:)), keyEquivalent: "F")
         em.addItem(withTitle: "单词补全", action: #selector(completeCurrentWord(_:)), keyEquivalent: "")
+        let comments = NSMenu(title: "注释/取消注释")
+        let commentsItem = NSMenuItem(title: comments.title, action: nil, keyEquivalent: ""); commentsItem.submenu = comments; em.addItem(commentsItem)
+        comments.addItem(withTitle: "切换行注释", action: #selector(toggleLineComment(_:)), keyEquivalent: "/")
+        comments.addItem(withTitle: "添加行注释", action: #selector(addLineComment(_:)), keyEquivalent: "")
+        comments.addItem(withTitle: "取消行注释", action: #selector(removeLineComment(_:)), keyEquivalent: "")
+        comments.addItem(withTitle: "块注释", action: #selector(addBlockComment(_:)), keyEquivalent: "")
+        comments.addItem(withTitle: "取消块注释", action: #selector(removeBlockComment(_:)), keyEquivalent: "")
         em.addItem(withTitle: "跳转到匹配括号", action: #selector(goToMatchingBracket(_:)), keyEquivalent: "b")
         em.addItem(withTitle: "跳转到行…", action: #selector(goToLine(_:)), keyEquivalent: "l")
         em.addItem(withTitle: "复制行", action: #selector(duplicateLines(_:)), keyEquivalent: "d")
@@ -435,6 +444,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if [#selector(toggleLineComment(_:)), #selector(addLineComment(_:)), #selector(removeLineComment(_:)), #selector(addBlockComment(_:)), #selector(removeBlockComment(_:))].contains(menuItem.action) {
+            return editors.indices.contains(current) && editors[current].isEditable && CommentOperations.linePrefix(for: documents[current].language) != nil
+        }
         if menuItem.action == #selector(chooseEditorAppearance(_:)), EditorAppearance.allCases.indices.contains(menuItem.tag) {
             menuItem.state = appearanceSetting == EditorAppearance.allCases[menuItem.tag] ? .on : .off
         }
@@ -681,6 +693,36 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard editors.indices.contains(current), editors[current].isEditable else { return }
         editors[current].complete(sender)
     }
+    func applyLineComment(_ action: CommentOperations.LineAction) {
+        guard editors.indices.contains(current), editors[current].isEditable else { return }
+        let editor = editors[current]
+        LineEditor.apply(CommentOperations.lines(editor.string, selection: editor.selectedRange(), language: documents[current].language, action: action), to: editor)
+    }
+    @objc func toggleLineComment(_ sender: Any?) { applyLineComment(.toggle) }
+    @objc func addLineComment(_ sender: Any?) { applyLineComment(.add) }
+    @objc func removeLineComment(_ sender: Any?) { applyLineComment(.remove) }
+    func applyBlockComment(remove: Bool) {
+        guard editors.indices.contains(current), editors[current].isEditable else { return }
+        let editor = editors[current], text = editor.string, selection = editor.selectedRange(), language = documents[current].language
+        commentGeneration += 1
+        let generation = commentGeneration
+        guard remove else {
+            LineEditor.apply(CommentOperations.block(text, selection: selection, language: language, remove: false), to: editor)
+            return
+        }
+        commentWorker.submit(after: 0) { [weak self, weak editor] in
+            let edit = CommentOperations.block(text, selection: selection, language: language, remove: true)
+            DispatchQueue.main.async { [weak self, weak editor] in
+                guard let self, let editor, self.commentGeneration == generation,
+                      self.editors.indices.contains(self.current), self.editors[self.current] === editor,
+                      editor.isEditable, editor.string == text, editor.selectedRange() == selection,
+                      self.documents[self.current].language == language else { return }
+                LineEditor.apply(edit, to: editor)
+            }
+        }
+    }
+    @objc func addBlockComment(_ sender: Any?) { applyBlockComment(remove: false) }
+    @objc func removeBlockComment(_ sender: Any?) { applyBlockComment(remove: true) }
     func textView(_ textView: NSTextView, completions words: [String], forPartialWordRange charRange: NSRange, indexOfSelectedItem index: UnsafeMutablePointer<Int>?) -> [String] {
         guard textView.isEditable, let documentIndex = editors.firstIndex(of: textView) else { return [] }
         let candidates = WordCompletion.candidates(in: textView.string, partialRange: charRange, language: documents[documentIndex].language)
