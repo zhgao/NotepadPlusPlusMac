@@ -158,7 +158,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let menuContainer = NSStackView(views: [menuRow, NSView()]); menuContainer.orientation = .horizontal; menuContainer.spacing = 0
         stack.addArrangedSubview(menuContainer)
         let toolbar = NSStackView(); toolbar.orientation = .horizontal; toolbar.spacing = 4; toolbar.edgeInsets = NSEdgeInsets(top: 4, left: 7, bottom: 4, right: 7)
-        let tools: [(String, String, Selector)] = [("doc.badge.plus", "新建", #selector(newDocument(_:))), ("folder", "打开", #selector(openDocument(_:))), ("square.and.arrow.down", "保存", #selector(saveDocument(_:))), ("scissors", "剪切", #selector(NSText.cut(_:))), ("doc.on.doc", "复制", #selector(NSText.copy(_:))), ("clipboard", "粘贴", #selector(NSText.paste(_:))), ("arrow.uturn.backward", "撤销", Selector(("undo:"))), ("arrow.uturn.forward", "重做", Selector(("redo:"))), ("magnifyingglass", "查找", #selector(showFind(_:)))]
+        let tools: [(String, String, Selector)] = [("doc.badge.plus", "新建", #selector(newDocument(_:))), ("folder", "打开", #selector(openDocument(_:))), ("square.and.arrow.down", "保存", #selector(saveDocument(_:))), ("scissors", "剪切", #selector(NSText.cut(_:))), ("doc.on.doc", "复制", #selector(NSText.copy(_:))), ("clipboard", "粘贴", #selector(NSText.paste(_:))), ("arrow.uturn.backward", "撤销", #selector(undoEditing(_:))), ("arrow.uturn.forward", "重做", #selector(redoEditing(_:))), ("magnifyingglass", "查找", #selector(showFind(_:)))]
         for (symbol, title, action) in tools { let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: title) ?? NSImage(), target: nil, action: action); button.bezelStyle = .texturedRounded; button.toolTip = title; button.widthAnchor.constraint(equalToConstant: 30).isActive = true; toolbar.addArrangedSubview(button) }
         let toolbarContainer = NSStackView(views: [toolbar, NSView()]); toolbarContainer.orientation = .horizontal; toolbarContainer.spacing = 0
         stack.addArrangedSubview(toolbarContainer)
@@ -297,8 +297,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         menu.addItem(withTitle: "关闭全部标签", action: #selector(closeAllTabs(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "恢复未保存的备份…", action: #selector(restoreBackup(_:)), keyEquivalent: "")
         let edit = NSMenuItem(); bar.addItem(edit); let em = NSMenu(title: "编辑"); edit.submenu = em
-        em.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        em.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        em.addItem(withTitle: "撤销", action: #selector(undoEditing(_:)), keyEquivalent: "z")
+        em.addItem(withTitle: "重做", action: #selector(redoEditing(_:)), keyEquivalent: "Z")
         em.addItem(.separator())
         for (title, action, key) in [("剪切", #selector(NSText.cut(_:)), "x"), ("复制", #selector(NSText.copy(_:)), "c"), ("粘贴", #selector(NSText.paste(_:)), "v"), ("全选", #selector(NSText.selectAll(_:)), "a")] { em.addItem(withTitle: title, action: action, keyEquivalent: key) }
         em.addItem(withTitle: "查找与替换", action: #selector(showFind(_:)), keyEquivalent: "f")
@@ -381,12 +381,26 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         autoIndentEnabled.toggle()
         viewPreferences.set(autoIndentEnabled, forKey: "editorAutoIndent")
     }
+    @objc func undoEditing(_ sender: Any?) {
+        guard editors.indices.contains(current), editors[current].isEditable else { return }
+        editors[current].undoManager?.undo()
+    }
+    @objc func redoEditing(_ sender: Any?) {
+        guard editors.indices.contains(current), editors[current].isEditable else { return }
+        editors[current].undoManager?.redo()
+    }
     @objc func toggleReadOnly(_ sender: Any?) {
         guard editors.indices.contains(current) else { return }
         editors[current].isEditable.toggle()
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(undoEditing(_:)) {
+            return editors.indices.contains(current) && editors[current].isEditable && editors[current].undoManager?.canUndo == true
+        }
+        if menuItem.action == #selector(redoEditing(_:)) {
+            return editors.indices.contains(current) && editors[current].isEditable && editors[current].undoManager?.canRedo == true
+        }
         if menuItem.action == #selector(toggleReadOnly(_:)), editors.indices.contains(current) {
             menuItem.state = editors[current].isEditable ? .off : .on
         }
