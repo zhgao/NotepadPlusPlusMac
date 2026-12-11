@@ -2,6 +2,12 @@ import AppKit
 
 final class DocumentTabView: NSTabView {
     var onReorder: ((Int, Int) -> Void)?
+    var onDropURLs: (([URL]) -> Void)?
+    override init(frame frameRect: NSRect) { super.init(frame: frameRect); registerForDraggedTypes([.fileURL]) }
+    required init?(coder: NSCoder) { super.init(coder: coder); registerForDraggedTypes([.fileURL]) }
+    static func droppedFileURLs(from board: NSPasteboard) -> [URL] { guard board.availableType(from: [.fileURL]) != nil else { return [] }; return (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? [] }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { Self.droppedFileURLs(from: sender.draggingPasteboard).isEmpty ? [] : .copy }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { let urls = Self.droppedFileURLs(from: sender.draggingPasteboard); guard !urls.isEmpty else { return false }; onDropURLs?(urls); return true }
 
     override func mouseDown(with event: NSEvent) {
         let start = convert(event.locationInWindow, from: nil)

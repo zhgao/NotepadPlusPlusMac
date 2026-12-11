@@ -1,6 +1,13 @@
 import AppKit
 
 final class SQLTextView: NSTextView {
+    var onDropURLs: (([URL]) -> Void)?
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { DocumentTabView.droppedFileURLs(from: sender.draggingPasteboard).isEmpty ? super.draggingEntered(sender) : .copy }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = DocumentTabView.droppedFileURLs(from: sender.draggingPasteboard)
+        guard !urls.isEmpty else { return super.performDragOperation(sender) }
+        guard let onDropURLs else { return false }; onDropURLs(urls); return true
+    }
     private let documentUndoManager = UndoManager()
     override var undoManager: UndoManager? { documentUndoManager }
     var multipleSelections: [MultiSelection.Selection]?
@@ -242,6 +249,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var bookmarkLineCancellation: SearchCancellation?
     var pendingBookmarkLineOperation: Int?
     var bookmarkPasteboard = NSPasteboard.general
+    var workspaceSplit: NSSplitViewController?
+    var workspaceSidebar: WorkspaceSidebar?
+    var workspaceSidebarItem: NSSplitViewItem?
+    var workspaceVisibilityObserver: NSKeyValueObservation?
+    var workspacePreferences: UserDefaults { viewPreferences }
     var columnEditorPanel: ColumnEditorPanel?
     var columnEditorPreferences: UserDefaults { viewPreferences }
     private var highlightGeneration = 0
@@ -301,6 +313,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         autoIndentEnabled = viewPreferences.object(forKey: "editorAutoIndent") == nil || viewPreferences.bool(forKey: "editorAutoIndent")
         showsWhitespace = viewPreferences.bool(forKey: "editorShowsWhitespace")
         wrapsLines = viewPreferences.bool(forKey: "editorWrapsLines")
+        tabs.onDropURLs = { [weak self] urls in self?.openDroppedURLs(urls) }
         tabs.onReorder = { [weak self] source, destination in
             self?.moveDocumentTab(from: source, to: destination)
         }
@@ -311,7 +324,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         NSApp.appearance = appearanceSetting.nativeAppearance
         if sessionPersistenceEnabled { recentFilesStore = RecentFilesStore(defaults: viewPreferences) }
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Notepad++Mac"
+        window.title = "Notepad++Mac"; window.contentMinSize = NSSize(width: 600, height: 400)
         window.center()
         window.delegate = self
         let stack = NSStackView()
@@ -327,19 +340,20 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         for (symbol, title, action) in tools { let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: title) ?? NSImage(), target: nil, action: action); button.bezelStyle = .texturedRounded; button.toolTip = title; button.widthAnchor.constraint(equalToConstant: 30).isActive = true; toolbar.addArrangedSubview(button) }
         let toolbarContainer = NSStackView(views: [toolbar, NSView()]); toolbarContainer.orientation = .horizontal; toolbarContainer.spacing = 0
         stack.addArrangedSubview(toolbarContainer)
-        stack.addArrangedSubview(tabs)
+        let workspaceBody = makeWorkspaceBody()
+        stack.addArrangedSubview(workspaceBody)
         status.font = .systemFont(ofSize: 11); status.textColor = .secondaryLabelColor
         status.alignment = .left
         stack.addArrangedSubview(status)
         window.contentView = stack
-        tabs.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        workspaceBody.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         status.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -16).isActive = true
         newDocument(nil)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         if sessionPersistenceEnabled { restoreSavedSession() }
         let pending = pendingOpenURLs; pendingOpenURLs.removeAll()
-        if !pending.isEmpty { openFiles(pending) }
+        if !pending.isEmpty { openDroppedURLs(pending) }
         if recoveryDiscoveryEnabled { startRecoveryDiscovery() }
     }
     func restoreSavedSession() {
@@ -393,7 +407,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         if window == nil { pendingOpenURLs.append(contentsOf: urls) }
-        else { openFiles(urls) }
+        else { openDroppedURLs(urls) }
     }
     func startRecoveryDiscovery() {
         guard let url = recoveryURL else { return }
@@ -519,6 +533,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         appMenu.addItem(withTitle: "退出 Notepad++Mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = NSMenuItem(); bar.addItem(file); let menu = NSMenu(title: "文件"); file.submenu = menu
         for (title, action, key) in [("新建", #selector(newDocument(_:)), "n"), ("打开…", #selector(openDocument(_:)), "o"), ("保存", #selector(saveDocument(_:)), "s"), ("全部保存", #selector(saveAll(_:)), ""), ("另存为…", #selector(saveAs(_:)), "S"), ("关闭标签", #selector(closeTab(_:)), "w")] { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        menu.addItem(withTitle: "打开文件夹为工作区…", action: #selector(openWorkspaceFolder(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "打开所在文件夹为工作区", action: #selector(openContainingFolderAsWorkspace(_:)), keyEquivalent: "")
         let recentItem = NSMenuItem(title: "最近打开的文件", action: nil, keyEquivalent: "")
         let recentMenu = NSMenu(title: "最近打开的文件")
         recentMenu.identifier = NSUserInterfaceItemIdentifier("recentFiles")
@@ -599,6 +615,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             let item = NSMenuItem(title: title, action: action, keyEquivalent: String(UnicodeScalar(key)!)); item.keyEquivalentModifierMask = [.command, .option]; em.addItem(item)
         }
         let view = NSMenuItem(); bar.addItem(view); let vm = NSMenu(title: "视图"); view.submenu = vm
+        vm.addItem(withTitle: "文件夹工作区", action: #selector(toggleWorkspace(_:)), keyEquivalent: "")
+        vm.addItem(withTitle: "在工作区定位当前文件", action: #selector(locateFileInWorkspace(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "下一个标签", action: #selector(nextTab(_:)), keyEquivalent: "}")
         vm.addItem(withTitle: "上一个标签", action: #selector(previousTab(_:)), keyEquivalent: "{")
         vm.addItem(withTitle: "标签向左移动", action: #selector(moveTabLeft(_:)), keyEquivalent: "")
@@ -693,6 +711,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleWorkspace(_:)) { menuItem.state = workspaceSidebarItem?.isCollapsed == false ? .on : .off }
+        if [#selector(openContainingFolderAsWorkspace(_:)), #selector(locateFileInWorkspace(_:))].contains(menuItem.action) { return documents.indices.contains(current) && documents[current].url != nil }
         if editors.indices.contains(current), (editors[current] as? SQLTextView)?.multipleSelections != nil, unsupportedMultipleAction(menuItem.action) { return false }
 
         if [#selector(showColumnEditor(_:)), #selector(deleteToLineStart(_:)), #selector(deleteToLineEnd(_:))].contains(menuItem.action) {
@@ -1085,6 +1105,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.autoresizingMask = [.width, .height]
         let editor = SQLTextView(frame: scroll.bounds); editor.isRichText = false; editor.isAutomaticQuoteSubstitutionEnabled = false; editor.isAutomaticDashSubstitutionEnabled = false; editor.isAutomaticTextReplacementEnabled = false
         editor.multiIndentation = { [weak self, weak editor] in guard let self, let editor else { return IndentationSettings() }; return self.resolvedIndentation(for: editor) }
+        editor.onDropURLs = { [weak self] urls in self?.openDroppedURLs(urls) }
         editor.multiNewline = { [weak self, weak editor] position in guard let self, let editor else { return "\n" }; return AutoIndentation.insertion(in: editor.string as NSString, at: position, enabled: self.autoIndentEnabled) ?? "\n" }
         editor.onMultipleIndent = { [weak self, weak editor] remove in _ = self?.indentMultipleSelections(remove: remove, editor: editor) }
         editor.captureMultiBookmarks = { [weak doc] in doc?.bookmarks.positions ?? [:] }

@@ -3,6 +3,9 @@ import AppKit
 @main struct Tests {
     static func main() throws {
         let application = NSApplication.shared; application.setActivationPolicy(.regular)
+        let suite = "IsolatedWorkspaceLaunch." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -10,7 +13,7 @@ import AppKit
         try Data("first\nline".utf8).write(to: first); try Data("SELECT 1".utf8).write(to: second)
         var initial: SessionStore? = try SessionStore(directory: root)
         try initial!.save(SavedSession(version: 1, items: [.init(path: first.path, cursor: 6, language: "普通文本", bookmarks: [1, 100, -1, 1], bookmarkFingerprint: SessionFingerprint.of(Data("first\nline".utf8))), .init(path: second.path, cursor: 3, language: "SQL", bookmarks: [0], bookmarkFingerprint: SessionFingerprint.of(Data("old content".utf8)))], selectedPath: first.path)); initial = nil
-        let delegate = App(); delegate.sessionDirectoryOverride = root; delegate.recoveryDiscoveryEnabled = false
+        let delegate = App(viewPreferences: defaults); delegate.sessionDirectoryOverride = root; delegate.recoveryDiscoveryEnabled = false
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         precondition(delegate.documents.count == 3)
         guard let firstIndex = delegate.documents.firstIndex(where: { $0.url?.path == first.path }), let secondIndex = delegate.documents.firstIndex(where: { $0.url?.path == second.path }) else { fatalError("Session documents missing") }
