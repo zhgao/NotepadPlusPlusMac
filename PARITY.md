@@ -2,6 +2,8 @@
 
 阶段目标：以 Windows 版 Notepad++ 为基准，逐项实现并验证 macOS 对应能力；保留 SQL 列值关联高亮。此表是工作清单，不表示已达到完整兼容。
 
+2026-12-12：用户要求先选择后续范围，再继续新增功能。详见 [60 项待选功能与验证清单](FEATURE_GAPS.md)，可按编号选择、暂缓或排除；本表继续作为概览。
+
 参考：[官方功能说明](https://github.com/notepad-plus-plus/notepad-plus-plus/wiki/Features)、[界面手册](https://github.com/notepad-plus-plus/npp-usermanual/blob/master/content/docs/user-interface.md)、[语言支持](https://github.com/notepad-plus-plus/npp-usermanual/blob/master/content/docs/programing-languages.md)。
 
 | 功能 | 当前状态 | 主要缺口 |
