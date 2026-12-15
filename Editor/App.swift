@@ -12,6 +12,12 @@ final class SQLTextView: NSTextView {
     override var undoManager: UndoManager? { documentUndoManager }
     var multipleSelections: [MultiSelection.Selection]?
     var updatingMultipleSelections = false
+    var composition: Composition?
+    var updatingPreview = false
+    var onCompositionChanged: ((Bool) -> Void)?
+    override var string: String {
+        willSet { if !updatingPreview && composition != nil { finishComposition(nil) } }
+    }
     var multiIndentation: (() -> IndentationSettings)?
     var multiNewline: ((Int) -> String)?
     var onMultipleIndent: ((Bool) -> Void)?
@@ -58,7 +64,38 @@ final class SQLTextView: NSTextView {
         return super.validateUserInterfaceItem(item)
     }
     override func mouseDown(with event: NSEvent) { if handleMultipleMouseDown(event) { return }; super.mouseDown(with: event); if event.clickCount == 2 { onDoubleClick?() } }
+    override func setMarkedText(_ value: Any, selectedRange selection: NSRange, replacementRange range: NSRange) {
+        guard isEditable else { return }
+        guard !updatingPreview, composition != nil || multipleSelections != nil else {
+            super.setMarkedText(value, selectedRange: selection, replacementRange: range)
+            return
+        }
+        guard acceptsCompositionRange(range) else {
+            if composition != nil { finishComposition(nil) }
+            else { clearAdditionalSelections(); super.setMarkedText(value, selectedRange: selection, replacementRange: range) }
+            return
+        }
+        let text = (value as? NSAttributedString)?.string ?? (value as? String) ?? ""
+        guard !text.isEmpty else { finishComposition(nil); return }
+        if composition == nil { beginComposition() }
+        let target = hasMarkedText() ? markedRange() : selectedRange()
+        withPreviewUpdate { super.setMarkedText(value, selectedRange: selection, replacementRange: target) }
+        composition?.preview = string
+        if !hasMarkedText() { finishComposition(nil) }
+    }
+    func endNativeMark() { super.unmarkText() }
+    override func unmarkText() {
+        guard composition != nil, !updatingPreview else { super.unmarkText(); return }
+        let mark = markedRange()
+        let value = mark.location == NSNotFound || NSMaxRange(mark) > (string as NSString).length ? nil : (string as NSString).substring(with: mark)
+        finishComposition(value)
+    }
     override func insertText(_ insertString: Any, replacementRange: NSRange) {
+        if composition != nil && !updatingPreview {
+            let candidate = (insertString as? NSAttributedString)?.string ?? (insertString as? String)
+            finishComposition(acceptsCompositionRange(replacementRange) ? candidate : nil)
+            return
+        }
         guard let selections = multipleSelections else { super.insertText(insertString, replacementRange: replacementRange); return }
         guard !hasMarkedText(), replacementRange.location == NSNotFound || replacementRange == selectedRange() else { clearAdditionalSelections(); super.insertText(insertString, replacementRange: replacementRange); return }
         let value = (insertString as? NSAttributedString)?.string ?? (insertString as? String)
@@ -80,6 +117,7 @@ final class SQLTextView: NSTextView {
         guard isEditable, let value = NSPasteboard.general.string(forType: .string) else { return }; pasteMultipleText(value)
     }
     override func cancelOperation(_ sender: Any?) {
+        if composition != nil { finishComposition(nil); return }
         if columnSelectionAnchor != nil { columnSelectionAnchor = nil; onMultipleStatus?("列选区起点已取消") }
         else if multipleSelections != nil { clearAdditionalSelections() } else { super.cancelOperation(sender) }
     }
@@ -433,7 +471,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     private func saveSession(includingDrafts: Bool) -> Bool {
         guard let sessionStore else { return false }
         let items = documents.indices.compactMap { i -> SavedSession.Item? in
-            let doc = documents[i], editor = editors[i], range = editor.selectedRange()
+            let doc = documents[i], editor = editors[i], range = (editor as? SQLTextView)?.committedSelection ?? editor.selectedRange()
             guard includingDrafts || doc.url != nil else { return nil }
             let fingerprint = doc.dirty ? nil : doc.diskSnapshot.map(SessionFingerprint.of)
             var item = SavedSession.Item(path: doc.url?.path ?? "", cursor: range.location, language: doc.language.rawValue, bookmarks: doc.bookmarks.lines.sorted(), bookmarkFingerprint: fingerprint)
@@ -761,14 +799,17 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     @objc func undoEditing(_ sender: Any?) {
         guard editors.indices.contains(current), editors[current].isEditable else { return }
+        if let view = editors[current] as? SQLTextView, view.composition != nil { view.finishComposition(nil); return }
         editors[current].undoManager?.undo()
     }
     @objc func redoEditing(_ sender: Any?) {
         guard editors.indices.contains(current), editors[current].isEditable else { return }
+        if let view = editors[current] as? SQLTextView, view.composition != nil { view.finishComposition(nil); return }
         editors[current].undoManager?.redo()
     }
     @objc func toggleReadOnly(_ sender: Any?) {
         guard editors.indices.contains(current) else { return }
+        (editors[current] as? SQLTextView)?.finishComposition(nil)
         editors[current].isEditable.toggle()
         if documents[current].dirty { scheduleRecovery() }
         updateStatus()
@@ -1042,6 +1083,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
     }
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        if (textView as? SQLTextView)?.updatingPreview == true { return true }
         guard let i = editors.firstIndex(of: textView), let replacementString, !documents[i].bookmarks.lines.isEmpty else { return true }
         let doc = documents[i], old = doc.bookmarks.positions
         doc.bookmarks.apply(old: textView.string, range: affectedCharRange, replacement: replacementString)
@@ -1198,6 +1240,17 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.captureMultiBookmarks = { [weak doc] in doc?.bookmarks.positions ?? [:] }
         editor.restoreMultiBookmarks = { [weak doc, weak editor] positions in doc?.bookmarks.positions = positions; editor?.enclosingScrollView?.verticalRulerView?.needsDisplay = true }
         editor.remapMultiBookmarks = { [weak doc] old, changes, result in doc?.bookmarks.apply(old: old, changes: changes, result: result) }
+        editor.onCompositionChanged = { [weak self, weak doc, weak editor] active in
+            guard let self, let doc, let editor else { return }
+            if active {
+                doc.syntaxGeneration += 1
+                doc.syntaxWorker.invalidate()
+                self.clearSQLHighlight(editor)
+            } else {
+                self.scheduleSyntax(editor: editor, document: doc)
+                self.updateStatus()
+            }
+        }
         editor.onMultiSelectionChanged = { [weak self, weak editor] in guard let self, let editor else { return }; if editor.multipleSelections != nil { self.clearSQLHighlight(editor) }; self.updateStatus() }
         editor.onUnsupportedMultipleCommand = { [weak self] in self?.status.stringValue = "此命令暂不支持多选区，可按 Esc 保留首个选区后操作" }
         editor.onMultipleStatus = { [weak self] value in self?.status.stringValue = value }
@@ -1289,7 +1342,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if target == nil || forcePanel { let panel = NSSavePanel(); panel.nameFieldStringValue = doc.url?.lastPathComponent ?? "未命名.txt"; guard panel.runModal() == .OK else { return false }; target = panel.url }
         guard let url = target else { return false }
         do {
-            guard let data = TextFileCodec.encode(editors[i].string, format: doc.format) else { throw NSError(domain: "NoteMac", code: 2, userInfo: [NSLocalizedDescriptionKey: "当前编码无法保存部分字符，请使用其他编辑器转换为 UTF-8。"]) }
+            let committed = (editors[i] as? SQLTextView)?.committedString ?? editors[i].string
+            guard let data = TextFileCodec.encode(committed, format: doc.format) else { throw NSError(domain: "NoteMac", code: 2, userInfo: [NSLocalizedDescriptionKey: "当前编码无法保存部分字符，请使用其他编辑器转换为 UTF-8。"]) }
             let isOriginalPath = doc.url?.standardizedFileURL == url.standardizedFileURL
             let destination = try FileSaveSafety.destination(for: url, expected: isOriginalPath ? doc.diskTargetURL : nil)
             if documents.indices.contains(where: { $0 != i && documents[$0].diskTargetURL == destination }) {
@@ -1447,7 +1501,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         return .terminateNow
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
-    func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); scheduleSyntax(editor: editor, document: documents[i]); scheduleMetrics(editor: editor, document: documents[i]); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh(); scheduleRecovery() }
+    func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, (editor as? SQLTextView)?.updatingPreview != true, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); scheduleSyntax(editor: editor, document: documents[i]); scheduleMetrics(editor: editor, document: documents[i]); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh(); scheduleRecovery() }
     func scheduleMetrics(editor: NSTextView, document: Document) {
         document.metricsGeneration += 1; document.metrics = nil
         let generation = document.metricsGeneration, snapshot = editor.string
@@ -1466,7 +1520,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         recoveryTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in self?.recoveryTimer = nil; self?.saveRecovery() }
     }
     private func recoveryDocument(at i: Int) -> RecoveryDocument {
-        RecoveryDocument(originalPath: documents[i].url?.path, text: editors[i].string, originalTargetPath: documents[i].diskTargetURL?.path, originalBytes: documents[i].diskSnapshot, format: documents[i].format.rawValue, language: documents[i].language.rawValue, cursor: editors[i].selectedRange().location)
+        RecoveryDocument(originalPath: documents[i].url?.path, text: (editors[i] as? SQLTextView)?.committedString ?? editors[i].string, originalTargetPath: documents[i].diskTargetURL?.path, originalBytes: documents[i].diskSnapshot, format: documents[i].format.rawValue, language: documents[i].language.rawValue, cursor: ((editors[i] as? SQLTextView)?.committedSelection ?? editors[i].selectedRange()).location)
     }
     func saveRecovery() {
         let indices = documents.indices.filter { documents[$0].dirty }
@@ -1474,7 +1528,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             var item = recoveryDocument(at: i)
             item.bookmarks = documents[i].bookmarks.lines.sorted()
             item.readOnly = !editors[i].isEditable
-            item.selectionLength = editors[i].selectedRange().length
+            item.selectionLength = ((editors[i] as? SQLTextView)?.committedSelection ?? editors[i].selectedRange()).length
             item.scrollY = editors[i].visibleRect.minY
             return item
         }
@@ -1539,6 +1593,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         refresh(); scheduleRecovery(); return unassociated
     }
     func textViewDidChangeSelection(_ notification: Notification) {
+        if let editor = notification.object as? SQLTextView, editor.updatingPreview || editor.composition != nil { return }
         if documents.indices.contains(current), documents[current].dirty, recoverySessionLock != nil { scheduleRecovery() }
         if let editor = notification.object as? NSTextView { if (editor as? SQLTextView)?.multipleSelections != nil { clearSQLHighlight(editor) } else { highlightSQL(editor, allowValue: false) } }; updateStatus() }
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
