@@ -34,9 +34,7 @@ extension App {
         let metrics = TextMetrics(editor.string), width = resolvedIndentation(for: editor).width
         func column(at point: Int) -> Int {
             let start = metrics.starts[metrics.lineNumber(at: point) - 1]
-            var result = 0
-            for character in text.substring(with: NSRange(location: start, length: point - start)) { result += character == "\t" ? width - result % width : 1 }
-            return result
+            return DisplayColumns.count(text.substring(with: NSRange(location: start, length: point - start)), tabWidth: width)
         }
         let first = metrics.lineNumber(at: anchor.position) - 1, last = metrics.lineNumber(at: position) - 1
         guard abs(last - first) < 1_000 else { status.stringValue = "列选择暂支持最多 1000 行，请缩小范围"; return }

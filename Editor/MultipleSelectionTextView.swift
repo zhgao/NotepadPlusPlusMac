@@ -154,10 +154,30 @@ extension SQLTextView {
                     var lineEnd = line + 1 < metrics.starts.count ? metrics.starts[line + 1] : text.length
                     while lineEnd > lineStart && (text.character(at: lineEnd - 1) == 10 || text.character(at: lineEnd - 1) == 13) { lineEnd -= 1 }
                     guard let row = caretRectangle(at: lineStart), let endRect = caretRectangle(at: lineEnd) else { return nil }
-                    let a = min(lineEnd, max(lineStart, characterIndexForInsertion(at: NSPoint(x: left, y: row.midY))))
-                    let b = min(lineEnd, max(a, characterIndexForInsertion(at: NSPoint(x: right, y: row.midY))))
-                    let padding = left > endRect.minX ? max(0, Int(((left - endRect.minX) / space).rounded())) : 0
-                    return MultiSelection.Selection(NSRange(location: a, length: b - a), prefix: padding)
+                    let width = multiIndentation?().width ?? 4
+                    func column(at x: CGFloat) -> Int {
+                        let hit = characterIndexForInsertion(at: NSPoint(x: x, y: row.midY))
+                        let index = min(lineEnd, max(lineStart, hit))
+                        let prefix = text.substring(with: NSRange(location: lineStart, length: index - lineStart))
+                        let base = DisplayColumns.count(prefix, tabWidth: width)
+                        if index == lineEnd && x >= endRect.minX {
+                            return base + Int(((x - endRect.minX) / space).rounded())
+                        }
+                        // AppKit returns either edge of a tab. Resolve its interior using
+                        // the actual layout so font fallback and zoom do not shift the hit.
+                        let tab: Int
+                        if index < lineEnd && text.character(at: index) == 9,
+                           let edge = caretRectangle(at: index), x >= edge.minX { tab = index }
+                        else if index > lineStart && text.character(at: index - 1) == 9 { tab = index - 1 }
+                        else { return base }
+                        guard let a = caretRectangle(at: tab), let b = caretRectangle(at: tab + 1),
+                              b.minX > a.minX, x >= a.minX, x <= b.minX else { return base }
+                        let startColumn = tab == index ? base : DisplayColumns.count(String(prefix.dropLast()), tabWidth: width)
+                        let fraction = (x - a.minX) / (b.minX - a.minX)
+                        return startColumn + Int((fraction * CGFloat(width - startColumn % width)).rounded())
+                    }
+                    let a = column(at: left), b = column(at: right)
+                    return MultiSelection.Selection(NSRange(location: lineStart, length: 0), columns: min(a, b)..<max(a, b))
                 }
                 setEditingSelections(selections)
                 displayIfNeeded()
@@ -181,10 +201,7 @@ extension SQLTextView {
                 let line = text.lineRange(for: NSRange(location: selection.range.location, length: 0))
                 let body = text.substring(with: line).trimmingCharacters(in: .newlines)
                 let width = multiIndentation?().width ?? 4
-                var expanded = "", column = 0
-                for character in body { if character == "\t" { let count = width - column % width; expanded += String(repeating: " ", count: count); column += count } else { expanded.append(character); column += 1 } }
-                if expanded.count < columns.upperBound { expanded += String(repeating: " ", count: columns.upperBound - expanded.count) }
-                return String(expanded.dropFirst(columns.lowerBound).prefix(columns.count))
+                return DisplayColumns.copy(body, columns: columns, tabWidth: width)
             }
             return text.substring(with: selection.range)
         }.joined(separator: "\n")

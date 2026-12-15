@@ -59,12 +59,13 @@ enum ColumnEditor {
             if row % 256 == 0 && cancellation.isCancelled { throw Failure.cancelled }
             let rowStart = metrics.starts[row], end = row + 1 < metrics.starts.count ? metrics.starts[row + 1] : text.length
             var rowColumn = 0, offset = rowStart
-            for scalar in text.substring(with: NSRange(location: rowStart, length: end - rowStart)).unicodeScalars {
-                if rowColumn >= column || scalar.value == 10 || scalar.value == 13 { break }
-                let nextColumn = rowColumn + (scalar.value == 9 ? width - rowColumn % width : 1)
-                // Match SCI_FINDCOLUMN: a column inside a tab inserts before the tab.
+            for character in text.substring(with: NSRange(location: rowStart, length: end - rowStart)) {
+                if rowColumn >= column || character == "\r\n" || character == "\n" || character == "\r" { break }
+                // Keep Scintilla scalar columns but never insert inside a grapheme or a tab.
+                let nextColumn = rowColumn + (character == "\t" ? width - rowColumn % width : character.unicodeScalars.count)
                 if nextColumn > column { break }
-                rowColumn = nextColumn; offset += scalar.value > 0xffff ? 2 : 1
+                rowColumn = nextColumn
+                offset += character.utf16.count
             }
             let atEnd = offset == text.length || (offset < text.length && (text.character(at: offset) == 10 || text.character(at: offset) == 13))
             targets.append(MultiSelection.Selection(NSRange(location: offset, length: 0), prefix: atEnd ? max(0, column - rowColumn) : 0))

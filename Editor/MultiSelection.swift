@@ -99,23 +99,23 @@ enum MultiSelection {
             var column = 0, offset = start
             var left: (Int, Int)?, right: (Int, Int)?
             for character in body {
-                let nextColumn = column + (character == "\t" ? width - column % width : 1)
+                let nextColumn = column + DisplayColumns.advance(character, from: column, tabWidth: width)
                 let nextOffset = offset + String(character).utf16.count
                 if left == nil && columns.lowerBound < nextColumn {
-                    left = (offset, columns.lowerBound - column)
+                    // Tabs can be split into spaces. A wide grapheme stays indivisible.
+                    left = (offset, character == "\t" ? columns.lowerBound - column : 0)
                 }
                 if right == nil && columns.upperBound <= nextColumn {
-                    right = columns.upperBound == column ? (offset, 0) : (nextOffset, nextColumn - columns.upperBound)
+                    right = columns.upperBound == column ? (offset, 0) : (nextOffset, character == "\t" ? nextColumn - columns.upperBound : 0)
                 }
+                if left != nil && right != nil { break }
                 offset = nextOffset; column = nextColumn
             }
             let lower = left ?? (contentEnd, max(0, columns.lowerBound - column))
             if columns.isEmpty {
                 // A caret inside a tab replaces that tab while retaining its right-hand cells.
                 if lower.0 < contentEnd && text.character(at: lower.0) == 9 && lower.1 > 0 {
-                    let prefix = text.substring(with: NSRange(location: start, length: lower.0 - start))
-                    var tabColumn = 0
-                    for character in prefix { tabColumn += character == "\t" ? width - tabColumn % width : 1 }
+                    let tabColumn = columns.lowerBound - lower.1
                     return Selection(NSRange(location: lower.0, length: 1), prefix: lower.1, suffix: width - tabColumn % width - lower.1, columns: columns)
                 }
                 return Selection(NSRange(location: lower.0, length: 0), prefix: lower.1, columns: columns)
@@ -308,9 +308,7 @@ extension MultiSelection {
             let changedMetrics = TextMetrics(changed as String)
             func column(_ source: NSString, metrics: TextMetrics, at point: Int) -> Int {
                 let start = metrics.starts[metrics.lineNumber(at: point) - 1]
-                var column = 0
-                for c in source.substring(with: NSRange(location: start, length: point - start)) { column += c == "\t" ? width - column % width : 1 }
-                return column
+                return DisplayColumns.count(source.substring(with: NSRange(location: start, length: point - start)), tabWidth: width)
             }
             for index in result.indices {
                 guard let columns = selections[index].columns else { continue }

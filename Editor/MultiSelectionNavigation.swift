@@ -26,9 +26,7 @@ extension MultiSelection {
         }
         func column(at position: Int) -> Int {
             let start = metrics.starts[metrics.lineNumber(at: position) - 1]
-            var result = 0
-            for character in text.substring(with: NSRange(location: start, length: position - start)) { result += character == "\t" ? width - result % width : 1 }
-            return result
+            return DisplayColumns.count(text.substring(with: NSRange(location: start, length: position - start)), tabWidth: width)
         }
         func columnCaret(_ column: Int, line: Int) -> Selection {
             let start = metrics.starts[line], end = endOfLine(line)
@@ -42,7 +40,17 @@ extension MultiSelection {
             let line = metrics.lineNumber(at: active) - 1
             if !extend, let columns = selection.columns, movement == .left || movement == .right {
                 let destination = columns.isEmpty ? max(0, columns.lowerBound + (movement == .left ? -1 : 1)) : (movement == .left ? columns.lowerBound : columns.upperBound)
-                return columnCaret(destination, line: line)
+                let target = columnCaret(destination, line: line)
+                // A one-cell step must cross an indivisible double-width character.
+                if columns.isEmpty && movement == .right && target.range == selection.range &&
+                    target.range.length == 0 && target.prefix == 0 && active < endOfLine(line) {
+                    return columnCaret(destination + 1, line: line)
+                }
+                if movement == .left && target.range.length == 0 && target.prefix == 0 {
+                    let actual = column(at: target.range.location)
+                    if actual < destination { return columnCaret(actual, line: line) }
+                }
+                return target
             }
             var position = active, preferred: Int?
             switch movement {
