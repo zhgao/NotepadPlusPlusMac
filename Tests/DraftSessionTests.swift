@@ -8,7 +8,7 @@ import AppKit
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: root) }
             try Data("SELECT 1".utf8).write(to: root.appendingPathComponent("query.sql"))
-            try Data("clean".utf8).write(to: root.appendingPathComponent("clean.txt"))
+            try Data([0x4E, 0x2D, 0x65, 0x87]).write(to: root.appendingPathComponent("clean.txt"))
             for phase in ["write", "restore", "reopen", "failure"] {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: args[0])
@@ -39,16 +39,18 @@ import AppKit
             delegate.editors[0].string = draft
             delegate.documents[0].dirty = true
             delegate.documents[0].bookmarks.toggle(1)
-            delegate.openFiles([clean, sql])
+            delegate.openFiles([clean], preferred: .utf16BEPlain)
+            delegate.openFiles([sql])
             delegate.editors[1].isEditable = false
             delegate.editors[2].string = "SELECT 42"
             delegate.documents[2].dirty = true
             delegate.tabs.selectTabViewItem(at: 0)
             delegate.editors[0].setSelectedRange(NSRange(location: 2, length: 2))
         } else {
-            precondition(delegate.editors.map(\.string) == [draft, "clean", "SELECT 42"])
+            precondition(delegate.editors.map(\.string) == [draft, "中文", "SELECT 42"])
             precondition(delegate.current == 0 && delegate.editors[0].selectedRange() == NSRange(location: 2, length: 2))
             precondition(delegate.documents[0].bookmarks.lines == [1] && delegate.documents[0].dirty)
+            precondition(delegate.documents[1].format == .utf16BEPlain)
             precondition(!delegate.editors[1].isEditable && !delegate.documents[1].dirty)
             precondition(delegate.documents[2].url?.path == sql.path && delegate.documents[2].language == .sql && delegate.documents[2].dirty)
             let disk = try Data(contentsOf: sql)

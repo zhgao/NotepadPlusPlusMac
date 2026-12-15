@@ -389,11 +389,14 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 let url = URL(fileURLWithPath: item.path)
                 let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
                 guard let properties = try? canonical.resourceValues(forKeys: [.isRegularFileKey]), properties.isRegularFile == true,
-                      let data = try? Data(contentsOf: canonical), TextFileCodec.decode(data) != nil else { unavailable += 1; continue }
-                openFiles([url])
+                      let data = try? Data(contentsOf: canonical) else { unavailable += 1; continue }
+                let matches = item.bookmarkFingerprint.map { SessionFingerprint.of(data) == $0 } ?? false
+                let preferred = matches ? item.encoding.flatMap(TextFileCodec.Format.init(rawValue:)) : nil
+                if !documents.contains(where: { $0.diskTargetURL == canonical }) {
+                    guard openBytes(data, url: url, canonical: canonical, preferred: preferred) else { unavailable += 1; continue }
+                } else { continue }
                 guard let index = documents.firstIndex(where: { $0.diskTargetURL == canonical }) else { unavailable += 1; continue }
                 if let language = SyntaxLanguage(rawValue: item.language) { documents[index].language = language; applyIndentationStyle(to: editors[index]); scheduleSyntax(editor: editors[index], document: documents[index]) }
-                let matches = item.bookmarkFingerprint.map { documents[index].diskSnapshot.map(SessionFingerprint.of) == $0 } ?? false
                 restoreEditorState(item, at: index, matchingText: matches)
                 if position == session.selectedIndex || (session.selectedIndex == nil && item.path == session.selectedPath) { selectedEditor = editors[index] }
             }
@@ -433,6 +436,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             guard includingDrafts || doc.url != nil else { return nil }
             let fingerprint = doc.dirty ? nil : doc.diskSnapshot.map(SessionFingerprint.of)
             var item = SavedSession.Item(path: doc.url?.path ?? "", cursor: range.location, language: doc.language.rawValue, bookmarks: doc.bookmarks.lines.sorted(), bookmarkFingerprint: fingerprint)
+            item.encoding = doc.format.rawValue
             item.readOnly = !editor.isEditable
             item.selectionLength = range.length
             item.scrollY = editor.visibleRect.minY
@@ -703,7 +707,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let language = NSMenuItem(); bar.addItem(language); let lm = NSMenu(title: "语言"); language.submenu = lm
         for (index, value) in SyntaxLanguage.allCases.enumerated() { let item = NSMenuItem(title: value.rawValue, action: #selector(setLanguage(_:)), keyEquivalent: ""); item.tag = index; lm.addItem(item) }
         let encodingItem = NSMenuItem(); bar.addItem(encodingItem); let encodingMenu = NSMenu(title: "编码"); encodingItem.submenu = encodingMenu
-        for (title, action) in [("转换保存编码", #selector(convertEncoding(_:))), ("按编码重新读取", #selector(reopenEncoding(_:)))] {
+        for (title, action) in [("按编码打开文件…", #selector(openWithEncoding(_:))), ("转换保存编码", #selector(convertEncoding(_:))), ("按编码重新读取", #selector(reopenEncoding(_:)))] {
             let root = NSMenuItem(title: title, action: nil, keyEquivalent: ""); let submenu = NSMenu(title: title)
             for (index, format) in TextFileCodec.Format.allCases.enumerated() { let item = NSMenuItem(title: TextFileCodec.label(format), action: action, keyEquivalent: ""); item.tag = index; submenu.addItem(item) }
             root.submenu = submenu; encodingMenu.addItem(root)
@@ -1200,7 +1204,35 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard panel.runModal() == .OK else { return }
         openFiles(panel.urls)
     }
-    func openFiles(_ urls: [URL]) {
+    @objc func openWithEncoding(_ sender: NSMenuItem) {
+        guard TextFileCodec.Format.allCases.indices.contains(sender.tag) else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK { openFiles(panel.urls, preferred: TextFileCodec.Format.allCases[sender.tag]) }
+    }
+    private func openBytes(_ data: Data, url: URL, canonical: URL, preferred: TextFileCodec.Format?) -> Bool {
+        let pair: (String, TextFileCodec.Format)
+        if let preferred {
+            guard let text = TextFileCodec.decode(data, as: preferred),
+                  TextFileCodec.encode(text, format: preferred) == data else { return false }
+            pair = (text, preferred)
+        } else {
+            guard let detected = TextFileCodec.decode(data) else { return false }
+            pair = detected
+        }
+        newDocument(nil)
+        let doc = documents[current], editor = editors[current]
+        doc.url = url; doc.diskTargetURL = canonical; doc.format = pair.1
+        doc.encodingWarning = TextFileCodec.warning(for: data, format: pair.1)
+        doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url)
+        noteRecentFile(url); editor.string = pair.0
+        applyIndentationStyle(to: editor)
+        scheduleSyntax(editor: editor, document: doc)
+        scheduleMetrics(editor: editor, document: doc)
+        refresh()
+        return true
+    }
+    func openFiles(_ urls: [URL], preferred: TextFileCodec.Format? = nil) {
         for url in urls {
             do {
                 guard url.isFileURL else { throw NSError(domain: "NoteMac", code: 3, userInfo: [NSLocalizedDescriptionKey: "只支持打开本地文件。"]) }
@@ -1211,8 +1243,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 let properties = try canonical.resourceValues(forKeys: [.isRegularFileKey])
                 guard properties.isRegularFile == true else { throw NSError(domain: "NoteMac", code: 4, userInfo: [NSLocalizedDescriptionKey: "请选择普通文本文件。"] ) }
                 let data = try Data(contentsOf: canonical)
-                guard let pair = TextFileCodec.decode(data) else { throw NSError(domain: "NoteMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法识别文件编码"]) }
-                newDocument(nil); let doc = documents[current]; doc.url = url; doc.diskTargetURL = canonical; doc.format = pair.1; doc.encodingWarning = TextFileCodec.warning(for: data, format: pair.1); doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url); noteRecentFile(url); editors[current].string = pair.0; applyIndentationStyle(to: editors[current]); scheduleSyntax(editor: editors[current], document: doc); scheduleMetrics(editor: editors[current], document: doc); refresh()
+                guard openBytes(data, url: url, canonical: canonical, preferred: preferred) else {
+                    throw NSError(domain: "NoteMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法无损读取文件，请在“编码 → 按编码打开文件”中指定匹配的编码和 BOM。"])
+                }
             } catch { NSAlert(error: error).runModal() }
         }
     }

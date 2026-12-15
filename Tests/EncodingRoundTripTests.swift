@@ -18,9 +18,16 @@ import AppKit
         for format in TextFileCodec.Format.allCases {
             let url = root.appendingPathComponent(format.rawValue + ".sql")
             let original = TextFileCodec.encode(content, format: format)!
+            if format == .utf16LEPlain || format == .utf16BEPlain {
+                let independent = content.data(using: format == .utf16LEPlain ? .utf16LittleEndian : .utf16BigEndian)!
+                precondition(original == independent)
+            }
             try original.write(to: url)
             app.openFiles([url])
             let index = app.current, editor = app.editors[index], doc = app.documents[index]
+            if format == .utf16LEPlain || format == .utf16BEPlain {
+                precondition(doc.encodingWarning != nil)
+            }
             precondition(doc.format == format && editor.string.utf8.elementsEqual(content.utf8))
             precondition(app.save(index, forcePanel: false))
             let untouched = try Data(contentsOf: url)
@@ -36,6 +43,20 @@ import AppKit
                 precondition(editor.string.utf8.elementsEqual(expected.utf8))
             }
             warnings = 0
+        }
+        let chinese = root.appendingPathComponent("explicit.txt")
+        let raw = Data([0x4E,0x2D,0x65,0x87])
+        try raw.write(to: chinese)
+        app.openFiles([chinese], preferred: .utf16BEPlain)
+        precondition(app.editors[app.current].string == "中文")
+        app.openFiles([chinese], preferred: .utf16LEPlain)
+        precondition(app.editors[app.current].string == "中文")
+        let sliced = Data([1, 0, 65, 0, 66, 0, 67, 0, 68]).dropFirst()
+        precondition(TextFileCodec.decode(sliced)?.0 == "ABCD")
+        for sample: [UInt8] in [[0,65,0,66], [0,65,0,66,0,67,0,68,0],
+                                 [0,65,0,66,0,67,0,68,0,1], [65,0,66,0,67,0,68,0,0,0]] {
+            let result = TextFileCodec.decode(Data(sample))?.1
+            precondition(result != .utf16LEPlain && result != .utf16BEPlain)
         }
         let doubled = Data([0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, 0x41])
         let doubledURL = root.appendingPathComponent("double-bom.txt")

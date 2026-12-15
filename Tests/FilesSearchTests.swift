@@ -61,6 +61,11 @@ import Foundation
         let shallowHidden = try cachedMatches(recursive: false, hidden: true)
         let skipped = try cachedMatches(hidden: true, filter: #"!+\.cache"#)
         precondition(normal.isEmpty && enabled == ["visible.sql"] && shallowHidden.isEmpty && skipped.isEmpty)
+        for (name, encoding) in [("little", String.Encoding.utf16LittleEndian), ("big", .utf16BigEndian)] {
+            try "SELECT 1\r\nSELECT 中文".data(using: encoding)!.write(to: root.appendingPathComponent(name + ".qry"))
+        }
+        let hits = try FilesSearch.search(directory: root, query: "中文", options: opts, recursive: false, cancellation: cancel, fileFilter: "*.qry").hits
+        precondition(hits.count == 2 && hits.allSatisfy { $0.line == 2 && $0.preview == "SELECT 中文" })
         cancel.cancel(); let stopped = try FilesSearch.search(directory: root, query: "cat", options: opts, recursive: true, cancellation: cancel)
         precondition(stopped.cancelled && stopped.hits.isEmpty)
         do { _ = try FilesSearch.search(directory: root, query: "(", options: SearchOptions(regex: true), recursive: true, cancellation: SearchCancellation()); fatalError("Invalid regex accepted") } catch {}

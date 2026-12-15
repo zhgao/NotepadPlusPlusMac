@@ -6,6 +6,7 @@ struct SavedSession: Codable, Equatable {
     struct Item: Codable, Equatable {
         let path: String; let cursor: Int; let language: String
         var draft: RecoveryDocument?
+        var encoding: String?
         var readOnly: Bool?
         var selectionLength: Int?
         var scrollY: Double?
