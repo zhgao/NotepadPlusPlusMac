@@ -217,6 +217,7 @@ final class Document {
     var url: URL?
     var text = ""
     var format: TextFileCodec.Format = .utf8
+    var encodingWarning: String?
     var diskSnapshot: Data?
     var diskTargetURL: URL?
     var language: SyntaxLanguage = .plain
@@ -725,6 +726,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard let original = doc.diskSnapshot else { let alert = NSAlert(); alert.messageText = "没有原始文件可重新读取"; alert.runModal(); return }
         guard let text = TextFileCodec.decode(original, as: format) else { let alert = NSAlert(); alert.messageText = "无法按所选编码无损读取"; alert.runModal(); return }
         if doc.dirty { let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "放弃当前未保存的更改？"; alert.informativeText = "重新读取将使用打开或上次保存时的文件内容。"; alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "放弃更改"); guard alert.runModal() == .alertSecondButtonReturn else { return } }
+        doc.encodingWarning = nil
         editor.string = text; editor.undoManager?.removeAllActions(); doc.bookmarks.positions.removeAll(); doc.format = format; doc.dirty = TextFileCodec.encode(text, format: format) != original
         editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
         scheduleSyntax(editor: editor, document: doc); scheduleMetrics(editor: editor, document: doc); clearSQLHighlight(editor); refresh(); scheduleRecovery()
@@ -1210,12 +1212,23 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 guard properties.isRegularFile == true else { throw NSError(domain: "NoteMac", code: 4, userInfo: [NSLocalizedDescriptionKey: "请选择普通文本文件。"] ) }
                 let data = try Data(contentsOf: canonical)
                 guard let pair = TextFileCodec.decode(data) else { throw NSError(domain: "NoteMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法识别文件编码"]) }
-                newDocument(nil); let doc = documents[current]; doc.url = url; doc.diskTargetURL = canonical; doc.format = pair.1; doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url); noteRecentFile(url); editors[current].string = pair.0; applyIndentationStyle(to: editors[current]); scheduleSyntax(editor: editors[current], document: doc); scheduleMetrics(editor: editors[current], document: doc); refresh()
+                newDocument(nil); let doc = documents[current]; doc.url = url; doc.diskTargetURL = canonical; doc.format = pair.1; doc.encodingWarning = TextFileCodec.warning(for: data, format: pair.1); doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url); noteRecentFile(url); editors[current].string = pair.0; applyIndentationStyle(to: editors[current]); scheduleSyntax(editor: editors[current], document: doc); scheduleMetrics(editor: editors[current], document: doc); refresh()
             } catch { NSAlert(error: error).runModal() }
         }
     }
     @objc func saveDocument(_ sender: Any?) { _ = save(current, forcePanel: false) }
     @objc func saveAs(_ sender: Any?) { _ = save(current, forcePanel: true) }
+    var confirmAmbiguousEncoding: ((String) -> Bool)?
+    private func confirmEncoding(_ warning: String, document: Document) -> Bool {
+        if let confirmAmbiguousEncoding { return confirmAmbiguousEncoding(warning) }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "确认以 " + TextFileCodec.label(document.format) + " 覆盖“" + document.title + "”？"
+        alert.informativeText = warning
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "确认保存")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
     func save(_ i: Int, forcePanel: Bool) -> Bool {
         let doc = documents[i]; var target = doc.url
         if target == nil || forcePanel { let panel = NSSavePanel(); panel.nameFieldStringValue = doc.url?.lastPathComponent ?? "未命名.txt"; guard panel.runModal() == .OK else { return false }; target = panel.url }
@@ -1228,6 +1241,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 throw NSError(domain: "NoteMac", code: 5, userInfo: [NSLocalizedDescriptionKey: "目标文件已在另一个标签中打开，请先关闭该标签或选择其他位置。"])
             }
             if let snapshot = doc.diskSnapshot, destination == doc.diskTargetURL {
+                if let warning = doc.encodingWarning, data != snapshot, !confirmEncoding(warning, document: doc) { return false }
                 let change = try FileChangeCheck.check(url: destination, original: snapshot)
                 if change != .unchanged {
                     let alert = NSAlert(); alert.alertStyle = .warning
@@ -1238,7 +1252,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 }
             }
             _ = try FileSaveSafety.destination(for: url, expected: destination)
-            try data.write(to: destination, options: .atomic); doc.url = url; doc.diskTargetURL = destination; doc.diskSnapshot = data; doc.dirty = false; noteRecentFile(url); refresh(); scheduleRecovery(); return true
+            try data.write(to: destination, options: .atomic)
+            if data != doc.diskSnapshot || destination != doc.diskTargetURL { doc.encodingWarning = nil }
+            doc.url = url; doc.diskTargetURL = destination; doc.diskSnapshot = data; doc.dirty = false; noteRecentFile(url); refresh(); scheduleRecovery(); return true
         } catch { NSAlert(error: error).runModal(); return false }
     }
     func confirm(_ i: Int) -> Bool {
@@ -1325,6 +1341,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.undoManager?.removeAllActions()
         document.text = text
         document.diskSnapshot = data
+        document.encodingWarning = TextFileCodec.warning(for: data, format: document.format)
         document.lastNotifiedDiskChange = nil
         document.diskTargetURL = target
         document.bookmarks.positions.removeAll()
@@ -1492,7 +1509,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             editor.string = saved.text; doc.dirty = true
             if let name = saved.format, let format = TextFileCodec.Format(rawValue: name) { doc.format = format }
             if let name = saved.language, let language = SyntaxLanguage(rawValue: name) { doc.language = language }
-            if let target { doc.url = target.url; doc.diskTargetURL = target.canonical; doc.diskSnapshot = target.baseline; doc.format = target.format }
+            if let target { doc.url = target.url; doc.diskTargetURL = target.canonical; doc.diskSnapshot = target.baseline; doc.format = target.format; doc.encodingWarning = TextFileCodec.warning(for: target.baseline, format: target.format) }
             editor.undoManager?.removeAllActions()
             applyIndentationStyle(to: editor)
             var state = SavedSession.Item(path: saved.originalPath ?? "", cursor: saved.cursor ?? 0,
@@ -1517,13 +1534,15 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let editor = editors[current], document = documents[current], text = editor.string as NSString, selected = editor.selectedRange()
         let selections = (editor as? SQLTextView)?.multipleSelections
         let selectionMode = selections.map { "    多选区：\($0.count)" } ?? ""
+        let encodingLabel = TextFileCodec.label(document.format) + (document.encodingWarning == nil ? "" : " ⚠ 核对编码")
+        status.toolTip = document.encodingWarning
         let mode = (editor.isEditable ? "INS" : "只读") + selectionMode
         guard let metrics = document.metrics, metrics.length == text.length else {
-            status.stringValue = "  \(document.language.rawValue)       |       长度：\(text.length)    行列统计中…       |       \(TextFileCodec.label(document.format))       |       \(mode)"
+            status.stringValue = "  \(document.language.rawValue)       |       长度：\(text.length)    行列统计中…       |       \(encodingLabel)       |       \(mode)"
             return
         }
         let pos = metrics.position(in: text, offset: selected.location)
-        status.stringValue = "  \(document.language.rawValue)       |       长度：\(text.length)    行数：\(metrics.starts.count)       |       行：\(pos.line)    列：\(pos.column)    选中：\(selected.length)       |       \(metrics.lineEnding)       |       \(TextFileCodec.label(document.format))       |       \(mode)"
+        status.stringValue = "  \(document.language.rawValue)       |       长度：\(text.length)    行数：\(metrics.starts.count)       |       行：\(pos.line)    列：\(pos.column)    选中：\(selected.length)       |       \(metrics.lineEnding)       |       \(encodingLabel)       |       \(mode)"
     }
 }
 

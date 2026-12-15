@@ -4,12 +4,25 @@ struct TextFileCodec {
     enum Format: String, CaseIterable { case utf8, utf8BOM, utf16LE, utf16BE, gb18030 }
     static let gb = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
     static func decode(_ data: Data) -> (String, Format)? {
-        if data.starts(with: [0xEF, 0xBB, 0xBF]) { return String(data: data.dropFirst(3), encoding: .utf8).map { ($0, .utf8BOM) } }
-        if data.starts(with: [0xFF, 0xFE]) { return String(data: data.dropFirst(2), encoding: .utf16LittleEndian).map { ($0, .utf16LE) } }
-        if data.starts(with: [0xFE, 0xFF]) { return String(data: data.dropFirst(2), encoding: .utf16BigEndian).map { ($0, .utf16BE) } }
-        if let text = String(data: data, encoding: .utf8) { return (text, .utf8) }
-        if let text = String(data: data, encoding: gb) { return (text, .gb18030) }
-        return nil
+        // A signature commits us to that encoding. Never retry a malformed
+        // payload as a different encoding or silently drop incomplete units.
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) { return decode(data, as: .utf8BOM).map { ($0, .utf8BOM) } }
+        if data.starts(with: [0xFF, 0xFE]) { return decode(data, as: .utf16LE).map { ($0, .utf16LE) } }
+        if data.starts(with: [0xFE, 0xFF]) { return decode(data, as: .utf16BE).map { ($0, .utf16BE) } }
+        if let text = decode(data, as: .utf8) { return (text, .utf8) }
+        return decode(data, as: .gb18030).map { ($0, .gb18030) }
+    }
+
+    static func warning(for data: Data, format: Format) -> String? {
+        if data.starts(with: [0xFF, 0xFE, 0, 0]) || data.starts(with: [0, 0, 0xFE, 0xFF]) {
+            return "文件可能使用 UTF-32，当前不支持该编码。请核对内容或另存副本。"
+        }
+        guard format == .utf8 || format == .gb18030 else { return nil }
+        if data.contains(0) { return "文件含空字节，可能是无字节序标记的 UTF-16 或二进制数据。" }
+        guard data.contains(where: { $0 >= 128 }) else { return nil }
+        let other: Format = format == .utf8 ? .gb18030 : .utf8
+        guard decode(data, as: other) != nil else { return nil }
+        return "原文件可同时按 UTF-8 和 GB18030 读取。请先核对中文等字符，必要时在“编码”菜单中重新读取。"
     }
     static func encode(_ text: String, format: Format) -> Data? {
         let encoding: String.Encoding
@@ -21,7 +34,10 @@ struct TextFileCodec {
         case .utf16BE: encoding = .utf16BigEndian; prefix = [0xFE, 0xFF]
         case .gb18030: encoding = gb; prefix = []
         }
-        guard let bytes = text.data(using: encoding, allowLossyConversion: false), String(data: bytes, encoding: encoding) == text else { return nil }
+        // Foundation strips a leading U+FEFF when decoding UTF-8. The file
+        // signature and an actual first text character must remain distinct.
+        if encoding == .utf8 { return Data(prefix) + Data(text.utf8) }
+        guard let bytes = text.data(using: encoding, allowLossyConversion: false), let decoded = String(data: bytes, encoding: encoding), decoded.utf8.elementsEqual(text.utf8) else { return nil }
         return Data(prefix) + bytes
     }
     static func decode(_ data: Data, as format: Format) -> String? {
@@ -34,6 +50,10 @@ struct TextFileCodec {
         case .gb18030: bom = []; encoding = gb
         }
         let bytes = !bom.isEmpty && data.starts(with: bom) ? Data(data.dropFirst(bom.count)) : data
+        if encoding == .utf8 {
+            let text = String(decoding: bytes, as: UTF8.self)
+            return text.utf8.elementsEqual(bytes) ? text : nil
+        }
         guard let text = String(data: bytes, encoding: encoding),
               text.data(using: encoding, allowLossyConversion: false) == bytes else { return nil }
         return text
