@@ -42,6 +42,8 @@ UTF-8 BOM 和 UTF-16 的字节序会在保存时保留；文件在外部被修�
 
 SQL 列值关联高亮参考 [SQL Column Highlighter](https://github.com/zhgao/npp-sql-column-highlighter)：在 INSERT 语句中单击列名高亮每行对应值，双击值反查列名；可在 SQL 菜单关闭。关联解析支持 PostgreSQL 的 `$tag$...$tag$` 和 `OVERRIDING SYSTEM VALUE`、MySQL 的 `INSERT IGNORE`、SQLite 的 `INSERT OR REPLACE`、SQL Server 的 `#temp` 及 Oracle 的 `q'[ ... ]'` 引号。可识别嵌套块注释和 CR-only 换行。点击注释不会触发关联，列值数量不符的行会跳过。仅针对有显式列名的 INSERT VALUES，尚未覆盖所有方言。
 
+SQL 关联高亮在选区稳定约 80 毫秒后开始后台解析。移动光标、编辑、切换标签或关闭关联高亮时，旧任务会收到取消信号。长语句按每批最多 128 个值分批绘制，后续批次会重新核对当前标签、选区和任务。文档超过 200 万个 UTF-16 单元时暂停关联高亮。
+
 构建应用包：`bash scripts/package.sh`，生成 `dist/Notepad++Mac.app`。项目独立实现，参考 [Notepad++ 官方项目](https://github.com/notepad-plus-plus/notepad-plus-plus) 的基础编辑功能，并未包含其源码。
 
 “视图”菜单提供前后标签切换（⌘⇧] / ⌘⇧[），到末尾时循环；可拖动标签到另一张标签上调整顺序，也可用“标签向左移动”和“标签向右移动”。“文件”菜单支持关闭其他标签和关闭全部标签，未保存文档会先逐一确认，取消后保留全部标签。

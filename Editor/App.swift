@@ -258,7 +258,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var workspacePreferences: UserDefaults { viewPreferences }
     var columnEditorPanel: ColumnEditorPanel?
     var columnEditorPreferences: UserDefaults { viewPreferences }
-    private var highlightGeneration = 0
+    private var sqlCancellation: SearchCancellation?
     private let bracketWorker = LatestWorkQueue()
     private var bracketGeneration = 0
     private let commentWorker = LatestWorkQueue()
@@ -851,28 +851,49 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         }
     }
     func clearSQLHighlight(_ editor: NSTextView) {
-        highlightGeneration += 1
+        sqlCancellation?.cancel()
+        sqlCancellation = nil
         sqlWorker.invalidate()
-        guard let layout = editor.layoutManager else { return }
-        layout.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: (editor.string as NSString).length))
+        guard let layout = editor.layoutManager, let storage = editor.textStorage else { return }
+        layout.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: storage.length))
     }
     func highlightSQL(_ editor: NSTextView, allowValue: Bool) {
+        guard editors.indices.contains(current), editors[current] === editor else { return }
         clearSQLHighlight(editor)
-        guard sqlHighlightEnabled, editor.layoutManager != nil else { return }
+        guard sqlHighlightEnabled, editor.layoutManager != nil, let length = editor.textStorage?.length,
+              length > 0, length <= 2_000_000 else { return }
         let selection = editor.selectedRange()
         let snapshot = editor.string
-        // Parsing is deliberately bounded: huge documents remain editable without pauses.
-        guard (snapshot as NSString).length <= 2_000_000 else { return }
-        let generation = highlightGeneration
+        let token = SearchCancellation()
+        sqlCancellation = token
         sqlWorker.submit(after: 0.08) { [weak self, weak editor] in
-            guard self != nil, editor != nil else { return }
-            let match = SQLColumnHighlighter.match(snapshot, position: selection.location, allowValue: allowValue)
+            guard let match = SQLColumnHighlighter.match(snapshot, position: selection.location,
+                    allowValue: allowValue, isCancelled: { token.isCancelled }), !token.isCancelled else { return }
             DispatchQueue.main.async { [weak self, weak editor] in
-                guard let self, let editor, self.sqlHighlightEnabled, self.highlightGeneration == generation,
-                      self.editors.indices.contains(self.current), self.editors[self.current] === editor,
-                      editor.selectedRange() == selection, let match, let layout = editor.layoutManager else { return }
-                layout.addTemporaryAttribute(.backgroundColor, value: NSColor.systemBlue.withAlphaComponent(0.35), forCharacterRange: match.column)
-                for range in match.values where range.length > 0 { layout.addTemporaryAttribute(.backgroundColor, value: NSColor.systemOrange.withAlphaComponent(0.4), forCharacterRange: range) }
+                guard let self, let editor else { return }
+                self.applySQLHighlight(match, to: editor, selection: selection, token: token, offset: 0)
+            }
+        }
+    }
+    // Yield between batches so a new click or edit can interrupt a very large INSERT.
+    private func applySQLHighlight(_ match: SQLColumnHighlighter.Match, to editor: NSTextView,
+                                   selection: NSRange, token: SearchCancellation, offset: Int) {
+        guard sqlCancellation === token, sqlHighlightEnabled, editors.indices.contains(current),
+              editors[current] === editor, editor.selectedRange() == selection,
+              let layout = editor.layoutManager, let length = editor.textStorage?.length,
+              NSMaxRange(match.column) <= length, let last = match.values.last, NSMaxRange(last) <= length else { return }
+        if offset == 0 {
+            layout.addTemporaryAttribute(.backgroundColor, value: NSColor.systemBlue.withAlphaComponent(0.35), forCharacterRange: match.column)
+        }
+        let end = min(offset + 128, match.values.count)
+        let color = NSColor.systemOrange.withAlphaComponent(0.4)
+        for range in match.values[offset..<end] {
+            layout.addTemporaryAttribute(.backgroundColor, value: color, forCharacterRange: range)
+        }
+        if end < match.values.count {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(1)) { [weak self, weak editor] in
+                guard let self, let editor else { return }
+                self.applySQLHighlight(match, to: editor, selection: selection, token: token, offset: end)
             }
         }
     }
