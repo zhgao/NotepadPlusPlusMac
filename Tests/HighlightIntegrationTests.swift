@@ -52,6 +52,20 @@ import AppKit
         document.language = .plain; delegate.scheduleSyntax(editor: editor, document: document)
         precondition(editor.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil) == nil)
         precondition(editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: value.location, effectiveRange: nil) != nil)
+        let multi = "INSERT INTO t (id, name) VALUES (1, '张三'), (2, /*note*/ '李四');" as NSString
+        editor.string = multi as String
+        document.language = .sql
+        editor.setSelectedRange(multi.range(of: "李四"))
+        delegate.highlightAtCaret(nil)
+        func highlighted(_ token: String) -> Bool {
+            editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: multi.range(of: token).location, effectiveRange: nil) != nil
+        }
+        let reverseDeadline = Date().addingTimeInterval(3)
+        while Date() < reverseDeadline && !highlighted("李四") {
+            _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        precondition(highlighted("name") && highlighted("李四"))
+        precondition(!highlighted("note") && !highlighted("张三") && !highlighted("id"))
         editor.string = "let x = 42 // return"; document.language = .swift
         delegate.scheduleSyntax(editor: editor, document: document)
         let swiftDeadline = Date().addingTimeInterval(3)
