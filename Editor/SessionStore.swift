@@ -5,6 +5,10 @@ import CryptoKit
 struct SavedSession: Codable, Equatable {
     struct Item: Codable, Equatable {
         let path: String; let cursor: Int; let language: String
+        var draft: RecoveryDocument?
+        var readOnly: Bool?
+        var selectionLength: Int?
+        var scrollY: Double?
         let bookmarks: [Int]?
         let bookmarkFingerprint: String?
         init(path: String, cursor: Int, language: String, bookmarks: [Int]? = nil, bookmarkFingerprint: String? = nil) {
@@ -15,6 +19,7 @@ struct SavedSession: Codable, Equatable {
     let version: Int
     let items: [Item]
     let selectedPath: String?
+    var selectedIndex: Int?
 }
 
 enum SessionFingerprint {
@@ -36,7 +41,7 @@ final class SessionStore {
     func load() throws -> SavedSession? {
         do {
             let session = try JSONDecoder().decode(SavedSession.self, from: Data(contentsOf: file))
-            guard session.version == 1 else { throw CocoaError(.fileReadCorruptFile) }
+            guard [1, 2].contains(session.version) else { throw CocoaError(.fileReadCorruptFile) }
             return session
         } catch {
             let e = error as NSError

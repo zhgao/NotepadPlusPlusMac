@@ -282,8 +282,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var sessionDirectoryOverride: URL?
     private var sessionStore: SessionStore?
     private var recoveryURL: URL? {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("NotepadPlusPlusMac/Recovery", isDirectory: true)
+        (sessionDirectoryOverride ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("NotepadPlusPlusMac", isDirectory: true))?
+            .appendingPathComponent("Recovery", isDirectory: true)
             .appendingPathComponent("\(recoveryID).json")
     }
     var current: Int { guard let item = tabs.selectedTabViewItem else { return 0 }; return max(0, tabs.indexOfTabViewItem(item)) }
@@ -369,7 +369,20 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         do {
             guard let session = try sessionStore?.load() else { return }
             var unavailable = 0
-            for item in session.items {
+            let placeholder = documents.count == 1 && documents[0].url == nil && !documents[0].dirty && editors[0].string.isEmpty
+            var selectedEditor: NSTextView?
+            for (position, item) in session.items.enumerated() {
+                if session.version == 2 && (item.draft != nil || item.path.isEmpty) {
+                    if let draft = item.draft {
+                        restoreDocuments([draft], associateOriginals: true)
+                    } else {
+                        newDocument(nil)
+                        if let language = SyntaxLanguage(rawValue: item.language) { documents[current].language = language }
+                    }
+                    restoreEditorState(item, at: current, matchingText: true)
+                    if position == session.selectedIndex { selectedEditor = editors[current] }
+                    continue
+                }
                 guard item.path.hasPrefix("/") else { unavailable += 1; continue }
                 let url = URL(fileURLWithPath: item.path)
                 let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
@@ -377,33 +390,73 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                       let data = try? Data(contentsOf: canonical), TextFileCodec.decode(data) != nil else { unavailable += 1; continue }
                 openFiles([url])
                 guard let index = documents.firstIndex(where: { $0.diskTargetURL == canonical }) else { unavailable += 1; continue }
-                let editor = editors[index], text = editor.string as NSString
-                let cursor = min(max(0, item.cursor), text.length)
-                let safe = cursor < text.length ? text.rangeOfComposedCharacterSequence(at: cursor).location : cursor
-                editor.setSelectedRange(NSRange(location: safe, length: 0))
-                if let language = SyntaxLanguage(rawValue: item.language) { documents[index].language = language; applyIndentationStyle(to: editor); scheduleSyntax(editor: editor, document: documents[index]) }
-                if let lines = item.bookmarks, let fingerprint = item.bookmarkFingerprint, let opened = documents[index].diskSnapshot, SessionFingerprint.of(opened) == fingerprint {
-                    let count = TextMetrics(editor.string).starts.count
-                    for line in Set(lines) where line >= 0 && line < count { documents[index].bookmarks.toggle(line) }
-                    editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
-                }
+                if let language = SyntaxLanguage(rawValue: item.language) { documents[index].language = language; applyIndentationStyle(to: editors[index]); scheduleSyntax(editor: editors[index], document: documents[index]) }
+                let matches = item.bookmarkFingerprint.map { documents[index].diskSnapshot.map(SessionFingerprint.of) == $0 } ?? false
+                restoreEditorState(item, at: index, matchingText: matches)
+                if position == session.selectedIndex || (session.selectedIndex == nil && item.path == session.selectedPath) { selectedEditor = editors[index] }
             }
-            if let path = session.selectedPath, let index = documents.firstIndex(where: { $0.url?.path == path }) { tabs.selectTabViewItem(at: index); window.makeFirstResponder(editors[index]) }
+            if session.version == 2 && placeholder && documents.count > 1 { closeDocuments([0], confirming: { _ in true }) }
+            if let selectedEditor, let index = editors.firstIndex(of: selectedEditor) { tabs.selectTabViewItem(at: index); window.makeFirstResponder(selectedEditor) }
             refresh()
             if unavailable > 0 { let alert = NSAlert(); alert.messageText = "部分上次打开的文件无法恢复"; alert.informativeText = "\(unavailable) 个文件已移动、不可读或编码无法识别。其他文件已恢复；本次不会覆盖上次的会话列表。"; alert.runModal(); sessionStore = nil }
         } catch { let alert = NSAlert(error: error); alert.informativeText = "无法读取上次会话，现有会话记录未被修改。\n\(error.localizedDescription)"; alert.runModal(); sessionStore = nil }
     }
-    func saveSession() {
-        guard let sessionStore else { return }
+    private func restoreEditorState(_ item: SavedSession.Item, at index: Int, matchingText: Bool) {
+        let editor = editors[index], text = editor.string as NSString
+        let cursor = min(max(0, item.cursor), text.length)
+        let start = cursor < text.length ? text.rangeOfComposedCharacterSequence(at: cursor).location : cursor
+        let length = matchingText ? min(max(0, item.selectionLength ?? 0), text.length - start) : 0
+        let range = NSRange(location: start, length: length)
+        editor.setSelectedRange(length == 0 ? range : text.rangeOfComposedCharacterSequences(for: range))
+        editor.isEditable = item.readOnly != true
+        if matchingText, let lines = item.bookmarks, !lines.isEmpty {
+            let count = TextMetrics(editor.string).starts.count
+            for line in Set(lines) where line >= 0 && line < count { documents[index].bookmarks.toggle(line) }
+            editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
+        }
+        if matchingText, let y = item.scrollY, y.isFinite, y > 0 {
+            editor.layoutManager?.ensureLayout(forCharacterRange: NSRange(location: 0, length: text.length))
+            editor.scroll(NSPoint(x: 0, y: min(y, editor.bounds.height)))
+        }
+    }
+    private var keepsDrafts: Bool { viewPreferences.bool(forKey: "keepDraftsOnQuit") }
+    @objc func toggleKeepDrafts(_ sender: Any?) {
+        viewPreferences.set(!keepsDrafts, forKey: "keepDraftsOnQuit")
+    }
+    var sessionSaveError: ((Error) -> Void)?
+    private func saveSession(includingDrafts: Bool) -> Bool {
+        guard let sessionStore else { return false }
         let items = documents.indices.compactMap { i -> SavedSession.Item? in
-            guard let url = documents[i].url else { return nil }
-            let doc = documents[i], lines = doc.bookmarks.lines.sorted()
-            let fingerprint = !doc.dirty && !lines.isEmpty ? doc.diskSnapshot.map(SessionFingerprint.of) : nil
-            return SavedSession.Item(path: url.path, cursor: editors[i].selectedRange().location, language: doc.language.rawValue, bookmarks: fingerprint == nil ? nil : lines, bookmarkFingerprint: fingerprint)
+            let doc = documents[i], editor = editors[i], range = editor.selectedRange()
+            guard includingDrafts || doc.url != nil else { return nil }
+            let fingerprint = doc.dirty ? nil : doc.diskSnapshot.map(SessionFingerprint.of)
+            var item = SavedSession.Item(path: doc.url?.path ?? "", cursor: range.location, language: doc.language.rawValue, bookmarks: doc.bookmarks.lines.sorted(), bookmarkFingerprint: fingerprint)
+            item.readOnly = !editor.isEditable
+            item.selectionLength = range.length
+            item.scrollY = editor.visibleRect.minY
+            if includingDrafts && doc.dirty { item.draft = recoveryDocument(at: i) }
+            return item
         }
         let selected = documents.indices.contains(current) ? documents[current].url?.path : nil
-        do { try sessionStore.save(SavedSession(version: 1, items: items, selectedPath: selected)) }
-        catch { let alert = NSAlert(error: error); alert.informativeText = "无法保存本次会话列表，文件内容不受影响。\n\(error.localizedDescription)"; alert.runModal() }
+        var session = SavedSession(version: includingDrafts ? 2 : 1, items: items, selectedPath: selected)
+        if includingDrafts { session.selectedIndex = current }
+        do { try sessionStore.save(session); return true }
+        catch {
+            if let sessionSaveError { sessionSaveError(error) }
+            else {
+                let alert = NSAlert(error: error)
+                if includingDrafts && documents.contains(where: { $0.dirty }) {
+                    alert.informativeText = "草稿写入失败，退出已取消。请先保存文档或关闭保留草稿选项。\n" + error.localizedDescription
+                    alert.runModal()
+                } else {
+                    alert.informativeText = "会话记录写入失败。继续退出时，下次启动可能恢复旧标签和旧草稿。"
+                    alert.addButton(withTitle: "取消退出")
+                    alert.addButton(withTitle: "仍然退出")
+                    return alert.runModal() == .alertSecondButtonReturn
+                }
+            }
+            return false
+        }
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         if window == nil { pendingOpenURLs.append(contentsOf: urls) }
@@ -637,6 +690,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         }
         appearanceItem.submenu = appearanceMenu
         settingsMenu.addItem(appearanceItem)
+        settingsMenu.addItem(withTitle: "退出时保留未保存标签并在启动时恢复", action: #selector(toggleKeepDrafts(_:)), keyEquivalent: "")
         settingsMenu.addItem(withTitle: "自动缩进", action: #selector(toggleAutoIndent(_:)), keyEquivalent: "")
         settingsMenu.addItem(withTitle: "当前语言缩进设置…", action: #selector(configureLanguageIndentation(_:)), keyEquivalent: "")
         settingsMenu.addItem(withTitle: "当前语言使用全局缩进", action: #selector(resetLanguageIndentation(_:)), keyEquivalent: "")
@@ -711,6 +765,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleKeepDrafts(_:)) { menuItem.state = keepsDrafts ? .on : .off; return true }
         if menuItem.action == #selector(toggleWorkspace(_:)) { menuItem.state = workspaceSidebarItem?.isCollapsed == false ? .on : .off }
         if [#selector(openContainingFolderAsWorkspace(_:)), #selector(locateFileInWorkspace(_:))].contains(menuItem.action) { return documents.indices.contains(current) && documents[current].url != nil }
         if editors.indices.contains(current), (editors[current] as? SQLTextView)?.multipleSelections != nil, unsupportedMultipleAction(menuItem.action) { return false }
@@ -1345,7 +1400,15 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         refresh()
         scheduleRecovery()
     }
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { for i in documents.indices where !confirm(i) { return .terminateCancel }; if fileMonitoringEnabled { fileWatcher.stop() }; saveSession(); recoveryTimer?.invalidate(); if recoveryDiscoveryEnabled { persistRecovery(documents: [], synchronous: true) }; return .terminateNow }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let keep = keepsDrafts && sessionStore != nil
+        if !keep { for i in documents.indices where !confirm(i) { return .terminateCancel } }
+        if sessionStore != nil && !saveSession(includingDrafts: keep) { return .terminateCancel }
+        if fileMonitoringEnabled { fileWatcher.stop() }
+        recoveryTimer?.invalidate()
+        if recoveryDiscoveryEnabled { persistRecovery(documents: [], synchronous: true) }
+        return .terminateNow
+    }
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
     func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); scheduleSyntax(editor: editor, document: documents[i]); scheduleMetrics(editor: editor, document: documents[i]); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh(); scheduleRecovery() }
     func scheduleMetrics(editor: NSTextView, document: Document) {
@@ -1365,10 +1428,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard recoveryTimer == nil else { return }
         recoveryTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in self?.recoveryTimer = nil; self?.saveRecovery() }
     }
+    private func recoveryDocument(at i: Int) -> RecoveryDocument {
+        RecoveryDocument(originalPath: documents[i].url?.path, text: editors[i].string, originalTargetPath: documents[i].diskTargetURL?.path, originalBytes: documents[i].diskSnapshot, format: documents[i].format.rawValue, language: documents[i].language.rawValue, cursor: editors[i].selectedRange().location)
+    }
     func saveRecovery() {
-        let items = documents.indices.filter { documents[$0].dirty }.map { i in
-            RecoveryDocument(originalPath: documents[i].url?.path, text: editors[i].string, originalTargetPath: documents[i].diskTargetURL?.path, originalBytes: documents[i].diskSnapshot, format: documents[i].format.rawValue, language: documents[i].language.rawValue, cursor: editors[i].selectedRange().location)
-        }
+        let items = documents.indices.filter { documents[$0].dirty }.map(recoveryDocument(at:))
         persistRecovery(documents: items, synchronous: false)
     }
     func persistRecovery(documents items: [RecoveryDocument], synchronous: Bool) {
