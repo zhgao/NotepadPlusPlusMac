@@ -11,6 +11,10 @@ struct RecoveryDocument: Codable, Equatable {
     let format: String?
     let language: String?
     let cursor: Int?
+    var selectionLength: Int?
+    var bookmarks: [Int]?
+    var readOnly: Bool?
+    var scrollY: Double?
     init(originalPath: String?, text: String, originalTargetPath: String? = nil, originalBytes: Data? = nil, format: String? = nil, language: String? = nil, cursor: Int? = nil) {
         self.originalPath = originalPath; self.text = text; self.originalTargetPath = originalTargetPath; self.originalBytes = originalBytes; self.format = format; self.language = language; self.cursor = cursor
     }
@@ -20,6 +24,7 @@ struct RecoverySnapshot: Codable, Equatable {
     let version: Int
     let savedAt: Date
     let documents: [RecoveryDocument]
+    var selectedIndex: Int?
 }
 
 enum RecoveryStore {

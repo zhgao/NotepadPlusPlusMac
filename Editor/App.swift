@@ -212,7 +212,8 @@ final class LineRuler: NSRulerView {
 final class Document {
     let id = UUID()
     var lastNotifiedDiskChange: Data?
-    var bookmarks = Bookmarks()
+    var onBookmarkChange: (() -> Void)?
+    var bookmarks = Bookmarks() { didSet { if dirty { onBookmarkChange?() } } }
     var url: URL?
     var text = ""
     var format: TextFileCodec.Format = .utf8
@@ -411,7 +412,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.isEditable = item.readOnly != true
         if matchingText, let lines = item.bookmarks, !lines.isEmpty {
             let count = TextMetrics(editor.string).starts.count
-            for line in Set(lines) where line >= 0 && line < count { documents[index].bookmarks.toggle(line) }
+            documents[index].bookmarks.add(lines: Set(lines.filter { $0 >= 0 && $0 < count }))
             editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
         }
         if matchingText, let y = item.scrollY, y.isFinite, y > 0 {
@@ -762,6 +763,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func toggleReadOnly(_ sender: Any?) {
         guard editors.indices.contains(current) else { return }
         editors[current].isEditable.toggle()
+        if documents[current].dirty { scheduleRecovery() }
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -818,6 +820,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func setLanguage(_ sender: NSMenuItem) {
         guard documents.indices.contains(current), SyntaxLanguage.allCases.indices.contains(sender.tag) else { return }
         documents[current].language = SyntaxLanguage.allCases[sender.tag]
+        if documents[current].dirty { scheduleRecovery() }
         applyIndentationStyle(to: editors[current])
         scheduleSyntax(editor: editors[current], document: documents[current]); updateStatus()
     }
@@ -1157,6 +1160,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     @objc func newDocument(_ sender: Any?) {
         let doc = Document(); documents.append(doc)
+        doc.onBookmarkChange = { [weak self] in self?.scheduleRecovery() }
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.autoresizingMask = [.width, .height]
         let editor = SQLTextView(frame: scroll.bounds); editor.isRichText = false; editor.isAutomaticQuoteSubstitutionEnabled = false; editor.isAutomaticDashSubstitutionEnabled = false; editor.isAutomaticTextReplacementEnabled = false
         editor.multiIndentation = { [weak self, weak editor] in guard let self, let editor else { return IndentationSettings() }; return self.resolvedIndentation(for: editor) }
@@ -1432,12 +1436,20 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         RecoveryDocument(originalPath: documents[i].url?.path, text: editors[i].string, originalTargetPath: documents[i].diskTargetURL?.path, originalBytes: documents[i].diskSnapshot, format: documents[i].format.rawValue, language: documents[i].language.rawValue, cursor: editors[i].selectedRange().location)
     }
     func saveRecovery() {
-        let items = documents.indices.filter { documents[$0].dirty }.map(recoveryDocument(at:))
-        persistRecovery(documents: items, synchronous: false)
+        let indices = documents.indices.filter { documents[$0].dirty }
+        let items = indices.map { i in
+            var item = recoveryDocument(at: i)
+            item.bookmarks = documents[i].bookmarks.lines.sorted()
+            item.readOnly = !editors[i].isEditable
+            item.selectionLength = editors[i].selectedRange().length
+            item.scrollY = editors[i].visibleRect.minY
+            return item
+        }
+        persistRecovery(documents: items, synchronous: false, selectedIndex: indices.firstIndex(of: current))
     }
-    func persistRecovery(documents items: [RecoveryDocument], synchronous: Bool) {
+    func persistRecovery(documents items: [RecoveryDocument], synchronous: Bool, selectedIndex: Int? = nil) {
         guard let url = recoveryURL else { return }
-        let snapshot = RecoverySnapshot(version: 1, savedAt: Date(), documents: items)
+        let snapshot = RecoverySnapshot(version: 1, savedAt: Date(), documents: items, selectedIndex: selectedIndex)
         let write = { [weak self] in
             do { try RecoveryStore.save(snapshot, to: url) }
             catch { DispatchQueue.main.async { [weak self] in guard let self, !self.recoveryErrorReported else { return }; self.recoveryErrorReported = true; let alert = NSAlert(error: error); alert.informativeText = "未保存内容的恢复备份写入失败，请尽快手动保存文件。\n\(error.localizedDescription)"; alert.runModal() } }
@@ -1458,9 +1470,18 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 alert.addButton(withTitle: "恢复为未命名"); alert.addButton(withTitle: "尝试关联原文件"); alert.addButton(withTitle: "取消")
                 switch alert.runModal() { case .alertFirstButtonReturn: break; case .alertSecondButtonReturn: associate = true; default: return }
             }
-            let unassociated = restoreDocuments(snapshot.documents, associateOriginals: associate)
+            let unassociated = restoreSnapshot(snapshot, associateOriginals: associate)
             if associate && unassociated > 0 { let alert = NSAlert(); alert.messageText = "部分备份已作为未命名副本恢复"; alert.informativeText = "\(unassociated) 个文档的原文件不可用、目标已改变、信息不完整或已在其他标签打开。"; alert.runModal() }
         } catch { NSAlert(error: error).runModal() }
+    }
+    @discardableResult func restoreSnapshot(_ snapshot: RecoverySnapshot, associateOriginals: Bool) -> Int {
+        let offset = documents.count
+        let skipped = restoreDocuments(snapshot.documents, associateOriginals: associateOriginals)
+        if let index = snapshot.selectedIndex, snapshot.documents.indices.contains(index) {
+            tabs.selectTabViewItem(at: offset + index)
+            window.makeFirstResponder(editors[offset + index])
+        }
+        return skipped
     }
     @discardableResult func restoreDocuments(_ savedDocuments: [RecoveryDocument], associateOriginals: Bool) -> Int {
         var unassociated = 0
@@ -1472,16 +1493,24 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             if let name = saved.format, let format = TextFileCodec.Format(rawValue: name) { doc.format = format }
             if let name = saved.language, let language = SyntaxLanguage(rawValue: name) { doc.language = language }
             if let target { doc.url = target.url; doc.diskTargetURL = target.canonical; doc.diskSnapshot = target.baseline; doc.format = target.format }
-            let text = editor.string as NSString, cursor = min(max(0, saved.cursor ?? 0), text.length)
-            let safe = cursor < text.length ? text.rangeOfComposedCharacterSequence(at: cursor).location : cursor
-            editor.setSelectedRange(NSRange(location: safe, length: 0)); editor.undoManager?.removeAllActions()
+            editor.undoManager?.removeAllActions()
             applyIndentationStyle(to: editor)
+            var state = SavedSession.Item(path: saved.originalPath ?? "", cursor: saved.cursor ?? 0,
+                                          language: doc.language.rawValue, bookmarks: saved.bookmarks)
+            state.selectionLength = saved.selectionLength
+            state.readOnly = saved.readOnly
+            state.scrollY = saved.scrollY
+            restoreEditorState(state, at: i, matchingText: true)
             scheduleSyntax(editor: editor, document: doc); scheduleMetrics(editor: editor, document: doc)
         }
         refresh(); scheduleRecovery(); return unassociated
     }
-    func textViewDidChangeSelection(_ notification: Notification) { if let editor = notification.object as? NSTextView { if (editor as? SQLTextView)?.multipleSelections != nil { clearSQLHighlight(editor) } else { highlightSQL(editor, allowValue: false) } }; updateStatus() }
-    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) { for editor in editors { clearSQLHighlight(editor) }; updateStatus(); checkCurrentFileForChanges() }
+    func textViewDidChangeSelection(_ notification: Notification) {
+        if documents.indices.contains(current), documents[current].dirty, recoverySessionLock != nil { scheduleRecovery() }
+        if let editor = notification.object as? NSTextView { if (editor as? SQLTextView)?.multipleSelections != nil { clearSQLHighlight(editor) } else { highlightSQL(editor, allowValue: false) } }; updateStatus() }
+    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        if recoverySessionLock != nil && documents.contains(where: { $0.dirty }) { scheduleRecovery() }
+        for editor in editors { clearSQLHighlight(editor) }; updateStatus(); checkCurrentFileForChanges() }
     func refresh() { for i in documents.indices { tabs.tabViewItem(at: i).label = documents[i].title }; updateStatus(); updateFileMonitoring() }
     func updateStatus() {
         guard documents.indices.contains(current), editors.indices.contains(current) else { return }
