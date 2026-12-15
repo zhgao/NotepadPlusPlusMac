@@ -292,12 +292,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
 
     var recentFilesStore: RecentFilesStore?
     private var restoringSession = false
-    private var externalCheckRunning = false
-    private var externalCheckPending = false
+    var externalCheckRunning = false
+    var externalCheckPending = false
+    var externalBatchHandler: (([ExternalChange]) -> ExternalChoice)?
     var fileMonitoringEnabled = false
     var externalChangeHandler: ((Document, URL, FileChangeCheck.Observation) -> Void)?
     private lazy var fileWatcher = FileSystemWatcher { [weak self] in
-        DispatchQueue.main.async { [weak self] in self?.checkCurrentFileForChanges() }
+        DispatchQueue.main.async { [weak self] in self?.checkOpenFilesForChanges() }
     }
     private let viewPreferences: UserDefaults
 
@@ -1318,55 +1319,12 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     func applicationDidBecomeActive(_ notification: Notification) {
         updateFileMonitoring()
-        checkCurrentFileForChanges()
+        checkOpenFilesForChanges()
     }
-    func windowDidBecomeKey(_ notification: Notification) { checkCurrentFileForChanges() }
+    func windowDidBecomeKey(_ notification: Notification) { checkOpenFilesForChanges() }
     func updateFileMonitoring() {
         guard fileMonitoringEnabled else { return }
         fileWatcher.setFiles(documents.compactMap(\.url))
-    }
-    func checkCurrentFileForChanges() {
-        guard window?.isKeyWindow == true, NSApp.modalWindow == nil, documents.indices.contains(current) else { return }
-        guard !externalCheckRunning else { externalCheckPending = true; return }
-        let document = documents[current]
-        guard let url = document.url, let snapshot = document.diskSnapshot else { return }
-        externalCheckRunning = true
-        DispatchQueue.global(qos: .utility).async { [weak self, weak document] in
-            let result = try? FileChangeCheck.observe(url: url, original: snapshot)
-            DispatchQueue.main.async { [weak self, weak document] in
-                guard let self else { return }
-                self.externalCheckRunning = false
-                defer {
-                    if self.externalCheckPending {
-                        self.externalCheckPending = false
-                        DispatchQueue.main.async { [weak self] in self?.checkCurrentFileForChanges() }
-                    }
-                }
-                if let document, self.documents.indices.contains(self.current), self.documents[self.current] !== document {
-                    self.checkCurrentFileForChanges()
-                    return
-                }
-                guard let document, self.documents.indices.contains(self.current),
-                      self.documents[self.current] === document, document.url == url, document.diskSnapshot == snapshot,
-                      self.window.isKeyWindow, let result else { return }
-                if result.state == .unchanged {
-                    document.lastNotifiedDiskChange = nil
-                    return
-                }
-                guard document.lastNotifiedDiskChange != result.signature else { return }
-                document.lastNotifiedDiskChange = result.signature
-                if let present = self.externalChangeHandler { present(document, url, result); return }
-                let alert = NSAlert()
-                alert.messageText = result.state == .missing ? "文件已从磁盘移除" : "文件已被其他程序修改"
-                alert.informativeText = "“\(url.lastPathComponent)”的编辑内容仍在当前标签中。"
-                alert.addButton(withTitle: "保留当前内容")
-                if result.state == .modified { alert.addButton(withTitle: "从磁盘重新载入…") }
-                if alert.runModal() == .alertSecondButtonReturn {
-                    self.reloadDocument(nil)
-                }
-                DispatchQueue.main.async { [weak self] in self?.checkCurrentFileForChanges() }
-            }
-        }
     }
     @objc func reloadDocument(_ sender: Any?) {
         guard documents.indices.contains(current), documents[current].url != nil else { return }
@@ -1386,6 +1344,10 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard let text = TextFileCodec.decode(data, as: document.format) else {
             throw NSError(domain: "NoteMac", code: 6, userInfo: [NSLocalizedDescriptionKey: "无法使用当前编码读取磁盘文件，请使用编码菜单选择其他编码。"])
         }
+        applyReload(index, target: target, data: data, text: text)
+    }
+    func applyReload(_ index: Int, target: URL, data: Data, text: String) {
+        let document = documents[index]
         let editor = editors[index]
         let ns = text as NSString
         let cursor = min(editor.selectedRange().location, ns.length)
@@ -1401,7 +1363,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         document.bookmarks.positions.removeAll()
         document.dirty = false
         applyIndentationStyle(to: editor)
-        clearSQLHighlight(editor)
+        if index == current { clearSQLHighlight(editor) }
         scheduleSyntax(editor: editor, document: document)
         scheduleMetrics(editor: editor, document: document)
         refresh()
