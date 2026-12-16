@@ -1372,34 +1372,78 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         alert.addButton(withTitle: "确认保存")
         return alert.runModal() == .alertSecondButtonReturn
     }
+    var confirmDiskOverwrite: ((FileChangeCheck.Result) -> Bool)?
+    var reportSaveError: ((Error) -> Void)?
+    var writeDocument = FileSaveSafety.write
+
+    private func approveOverwrite(_ change: FileChangeCheck.Result) -> Bool {
+        if let confirmDiskOverwrite { return confirmDiskOverwrite(change) }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = change == .missing ? "文件已被移动或删除" : "文件已被其他程序修改"
+        alert.informativeText = "继续保存会写入当前编辑器内容。你可以取消并另存为新文件。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "仍然保存")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     func save(_ i: Int, forcePanel: Bool) -> Bool {
-        let doc = documents[i]; var target = doc.url
-        if target == nil || forcePanel { let panel = NSSavePanel(); panel.nameFieldStringValue = doc.url?.lastPathComponent ?? "未命名.txt"; guard panel.runModal() == .OK else { return false }; target = panel.url }
+        guard documents.indices.contains(i) else { return false }
+        let doc = documents[i], editor = editors[i], originalURL = doc.url
+        let baseline = doc.diskSnapshot, originalTarget = doc.diskTargetURL, format = doc.format
+        func committedText() -> String { (editor as? SQLTextView)?.committedString ?? editor.string }
+        let committed = committedText()
+        var target = originalURL
+        if target == nil || forcePanel {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = originalURL?.lastPathComponent ?? "未命名.txt"
+            guard panel.runModal() == .OK else { return false }
+            target = panel.url
+        }
         guard let url = target else { return false }
         do {
-            let committed = (editors[i] as? SQLTextView)?.committedString ?? editors[i].string
-            guard let data = TextFileCodec.encode(committed, format: doc.format) else { throw NSError(domain: "NoteMac", code: 2, userInfo: [NSLocalizedDescriptionKey: "当前编码无法保存部分字符，请使用其他编辑器转换为 UTF-8。"]) }
-            let isOriginalPath = doc.url?.standardizedFileURL == url.standardizedFileURL
-            let destination = try FileSaveSafety.destination(for: url, expected: isOriginalPath ? doc.diskTargetURL : nil)
-            if documents.indices.contains(where: { $0 != i && documents[$0].diskTargetURL == destination }) {
-                throw NSError(domain: "NoteMac", code: 5, userInfo: [NSLocalizedDescriptionKey: "目标文件已在另一个标签中打开，请先关闭该标签或选择其他位置。"])
+            guard let data = TextFileCodec.encode(committed, format: format) else {
+                throw NSError(domain: "NoteMac", code: 2, userInfo: [NSLocalizedDescriptionKey: "当前编码无法保存部分字符，请选择能保留全文的编码，例如 UTF-8。"])
             }
-            if let snapshot = doc.diskSnapshot, destination == doc.diskTargetURL {
-                if let warning = doc.encodingWarning, data != snapshot, !confirmEncoding(warning, document: doc) { return false }
-                let change = try FileChangeCheck.check(url: destination, original: snapshot)
-                if change != .unchanged {
-                    let alert = NSAlert(); alert.alertStyle = .warning
-                    alert.messageText = change == .missing ? "文件已被移动或删除" : "文件已被其他程序修改"
-                    alert.informativeText = "继续保存会写入当前编辑器内容。你可以取消并另存为新文件。"
-                    alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "仍然保存")
-                    guard alert.runModal() == .alertSecondButtonReturn else { return false }
+            let isOriginalPath = originalURL?.standardizedFileURL == url.standardizedFileURL
+            let destination = try FileSaveSafety.destination(for: url, expected: isOriginalPath ? originalTarget : nil)
+            func validateDocument() throws {
+                guard documents.indices.contains(i), documents[i] === doc, editors[i] === editor,
+                      doc.url == originalURL, doc.diskTargetURL == originalTarget, doc.diskSnapshot == baseline,
+                      doc.format == format, committedText().utf16.elementsEqual(committed.utf16) else {
+                    throw FileSaveSafety.SaveError.documentChanged
+                }
+                if documents.indices.contains(where: { $0 != i && documents[$0].diskTargetURL == destination }) {
+                    throw NSError(domain: "NoteMac", code: 5, userInfo: [NSLocalizedDescriptionKey: "目标文件已在另一个标签中打开，请先关闭该标签或选择其他位置。"])
                 }
             }
+            try validateDocument()
+            let version = try FileSaveSafety.version(at: destination)
+            if let baseline, destination == originalTarget {
+                if let warning = doc.encodingWarning, data != baseline, !confirmEncoding(warning, document: doc) { return false }
+                let observation = try FileChangeCheck.observe(url: destination, original: baseline)
+                if observation.state != .unchanged {
+                    guard approveOverwrite(observation.state) else { return false }
+                    try validateDocument()
+                    _ = try FileSaveSafety.destination(for: url, expected: destination)
+                    guard try FileSaveSafety.version(at: destination) == version,
+                          try FileChangeCheck.observe(url: destination, original: baseline).signature == observation.signature else {
+                        throw FileSaveSafety.SaveError.versionChanged
+                    }
+                }
+            }
+            try validateDocument()
             _ = try FileSaveSafety.destination(for: url, expected: destination)
-            try data.write(to: destination, options: .atomic)
-            if data != doc.diskSnapshot || destination != doc.diskTargetURL { doc.encodingWarning = nil }
-            doc.url = url; doc.diskTargetURL = destination; doc.diskSnapshot = data; doc.dirty = false; noteRecentFile(url); refresh(); scheduleRecovery(); return true
-        } catch { NSAlert(error: error).runModal(); return false }
+            try writeDocument(data, destination, version)
+            if data != baseline || destination != originalTarget { doc.encodingWarning = nil }
+            doc.lastNotifiedDiskChange = nil
+            doc.url = url; doc.diskTargetURL = destination; doc.diskSnapshot = data; doc.dirty = false
+            noteRecentFile(url); refresh(); scheduleRecovery()
+            return true
+        } catch {
+            if let reportSaveError { reportSaveError(error) } else { NSAlert(error: error).runModal() }
+            return false
+        }
     }
     func confirm(_ i: Int) -> Bool {
         guard documents[i].dirty else { return true }
