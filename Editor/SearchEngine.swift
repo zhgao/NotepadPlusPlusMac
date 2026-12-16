@@ -6,7 +6,7 @@ final class SearchCancellation {
     var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return value }
 }
 
-struct SearchOptions {
+struct SearchOptions: Equatable {
     var regex = false
     var caseSensitive = false
     var wholeWord = false
@@ -52,5 +52,64 @@ enum SearchEngine {
         let count = regex.numberOfMatches(in: text, range: range)
         let template = options.regex ? replacement : NSRegularExpression.escapedTemplate(for: replacement)
         return (regex.stringByReplacingMatches(in: text, range: range, withTemplate: template), count)
+    }
+}
+
+extension SearchEngine {
+    struct Navigation {
+        let count: Int
+        let ranges: [NSRange]
+        var reusable: Bool { count == ranges.count }
+
+        // Matches are ordered and non-overlapping, so both starts and ends
+        // are monotonic. Keep the original wrap and zero-length semantics.
+        func next(selection: NSRange, backwards: Bool, lastZero: NSRange?) -> NSRange? {
+            var low = 0, high = ranges.count
+            while low < high {
+                let middle = low + (high - low) / 2
+                let range = ranges[middle]
+                let before = backwards ? NSMaxRange(range) <= selection.location : range.location < NSMaxRange(selection)
+                if before { low = middle + 1 } else { high = middle }
+            }
+            var index = backwards ? low - 1 : low
+            if ranges.indices.contains(index), ranges[index].length == 0, ranges[index] == lastZero {
+                index += backwards ? -1 : 1
+            }
+            if ranges.indices.contains(index) { return ranges[index] }
+            return backwards ? ranges.last : ranges.first
+        }
+    }
+
+    static func navigation(_ text: String, query: String, options: SearchOptions, selection: NSRange,
+                           lastZero: NSRange?, cancellation: SearchCancellation, limit: Int = 250_000) throws -> Navigation {
+        let regex = try expression(query, options: options)
+        guard !cancellation.isCancelled else { throw CancellationError() }
+        var ranges = [NSRange](), count = 0
+        var first: NSRange?, last: NSRange?, previous: NSRange?, next: NSRange?
+        let end = NSMaxRange(selection)
+        regex.enumerateMatches(in: text, options: .reportProgress, range: NSRange(location: 0, length: text.utf16.count)) { match, flags, stop in
+            if (count % 256 == 0 || flags.contains(.progress)) && cancellation.isCancelled {
+                stop.pointee = true
+                return
+            }
+            guard let range = match?.range else { return }
+            count += 1
+            if count <= limit { ranges.append(range) }
+            else if !ranges.isEmpty { ranges = [] }
+            if first == nil { first = range }
+            last = range
+            if range.length == 0 && range == lastZero { return }
+            if NSMaxRange(range) <= selection.location { previous = range }
+            if next == nil && range.location >= end { next = range }
+        }
+        guard !cancellation.isCancelled else { throw CancellationError() }
+        if count > limit {
+            // Dense results only retain the neighbours for this selection and
+            // the wrap targets. Never reuse this subset at a different caret.
+            for range in [first, previous, next, last].compactMap({ $0 }) where ranges.last != range {
+                ranges.append(range)
+            }
+        }
+        return Navigation(count: count, ranges: ranges)
     }
 }

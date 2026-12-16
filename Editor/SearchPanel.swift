@@ -11,8 +11,13 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     private let acrossWorker = LatestWorkQueue()
     private var acrossCancellation: SearchCancellation?
     private var acrossGeneration = 0
+    private var localSearchRunning = false
+    private weak var indexedEditor: NSTextView?
+    private var cached: (revision: Int, term: String, settings: SearchOptions, index: SearchEngine.Navigation)?
+    private lazy var cancelSearch = NSButton(title: "取消跨标签搜索", target: self, action: #selector(cancelAcross(_:)))
     private var lastZero: NSRange?
     private var lastQuery = ""
+    private var lastOptions: SearchOptions?
     private weak var lastEditor: NSTextView?
     var markLines: (NSTextView, Set<Int>) -> Void = { _, _ in }
     var allEditors: () -> [NSTextView] = { [] }
@@ -44,7 +49,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         stack.addArrangedSubview(NSStackView(views: [
             NSButton(title: "跨标签上一个", target: self, action: #selector(previousAcross(_:))),
             NSButton(title: "跨标签下一个", target: self, action: #selector(nextAcross(_:))),
-            NSButton(title: "取消跨标签搜索", target: self, action: #selector(cancelAcross(_:)))
+            cancelSearch
         ]))
         stack.addArrangedSubview(NSStackView(views: [
             NSButton(title: "在所有打开文档中全部替换…", target: self, action: #selector(replaceAllOpen(_:))),
@@ -115,17 +120,74 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         bufferResults?.search(query: query.stringValue, options: options, onlyDocument: onlyDocument)
     }
     private func report(_ error: Error) { message.stringValue = "查找失败：\(error.localizedDescription)" }
+    private func runCurrent<T>(_ view: NSTextView, work: @escaping (String, SearchCancellation) throws -> T,
+                               apply: @escaping (T) -> Void) {
+        let snapshot = view.string
+        guard (view.textStorage?.length ?? 0) >= 100_000 else {
+            do { apply(try work(snapshot, SearchCancellation())) } catch { report(error) }
+            return
+        }
+        let revision = (view as? SQLTextView)?.multiRevision?()
+        let selection = view.editingSelectionSnapshot, term = query.stringValue, settings = options
+        let run = acrossGeneration, token = SearchCancellation()
+        acrossCancellation = token
+        localSearchRunning = true
+        cancelSearch.title = "取消当前搜索"
+        message.stringValue = "正在搜索当前文档…"
+        acrossWorker.submit(after: 0) { [weak self, weak view] in
+            let result = Result { try work(snapshot, token) }
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, self.acrossGeneration == run, !token.isCancelled else { return }
+                self.localSearchRunning = false
+                self.cancelSearch.title = "取消跨标签搜索"
+                guard let view, self.editor() === view, view.editingSelectionSnapshot == selection,
+                      self.query.stringValue.utf16.elementsEqual(term.utf16), self.options == settings,
+                      revision.map({ (view as? SQLTextView)?.multiRevision?() == $0 }) ?? view.string.utf16.elementsEqual(snapshot.utf16) else {
+                    self.message.stringValue = "文档、选区或查找条件已改变，请重新查找"
+                    return
+                }
+                switch result {
+                case .success(let value): apply(value)
+                case .failure(let error): self.report(error)
+                }
+            }
+        }
+    }
+
     private func find(backwards: Bool) {
         invalidateAcross()
-        guard let editor = editor() else { return }
-        do {
-            let matches = try SearchEngine.matches(editor.string, query: query.stringValue, options: options)
-            let previousZero = lastEditor === editor && lastQuery == query.stringValue && editor.selectedRange() == lastZero ? lastZero : nil
-            guard let range = SearchEngine.next(matches, selection: editor.selectedRange(), backwards: backwards, lastZero: previousZero) else { message.stringValue = "没有找到匹配项"; lastZero = nil; return }
-            editor.setSelectedRange(range); editor.scrollRangeToVisible(range)
-            lastZero = range.length == 0 ? range : nil; lastQuery = query.stringValue; lastEditor = editor
-            message.stringValue = "找到 \(matches.count) 处匹配"
-        } catch { report(error) }
+        guard let view = editor() else { return }
+        let term = query.stringValue, settings = options, selection = view.selectedRange()
+        let revision = (view as? SQLTextView)?.multiRevision?()
+        let zero = lastEditor === view && lastOptions == settings && lastQuery.utf16.elementsEqual(term.utf16) && selection == lastZero ? lastZero : nil
+        func show(_ index: SearchEngine.Navigation) {
+            guard let range = index.next(selection: selection, backwards: backwards, lastZero: zero) else {
+                message.stringValue = "没有找到匹配项"; lastZero = nil; return
+            }
+            view.setSelectedRange(range)
+            view.scrollRangeToVisible(range)
+            lastZero = range.length == 0 ? range : nil
+            lastOptions = settings
+            lastQuery = term
+            lastEditor = view
+            message.stringValue = "找到 \(index.count) 处匹配"
+        }
+        if indexedEditor === view, let cached, cached.revision == revision,
+           cached.term.utf16.elementsEqual(term.utf16), cached.settings == settings {
+            show(cached.index)
+            return
+        }
+        cached = nil
+        runCurrent(view, work: { text, token in
+            try SearchEngine.navigation(text, query: term, options: settings, selection: selection,
+                                        lastZero: zero, cancellation: token)
+        }, apply: { [weak self] index in
+            if let revision, index.reusable {
+                self?.indexedEditor = view
+                self?.cached = (revision, term, settings, index)
+            }
+            show(index)
+        })
     }
     @objc private func markMatchingLines(_ sender: Any?) {
         invalidateAcross()
@@ -158,15 +220,18 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     @objc private func nextAcross(_ sender: Any?) { findAcross(backwards: false) }
     @objc private func previousAcross(_ sender: Any?) { findAcross(backwards: true) }
     private func invalidateAcross() {
+        localSearchRunning = false
+        cancelSearch.title = "取消跨标签搜索"
         acrossCancellation?.cancel()
         acrossGeneration += 1
         acrossWorker.invalidate()
     }
     @objc private func cancelAcross(_ sender: Any?) {
+        let local = localSearchRunning
         invalidateAcross()
-        message.stringValue = "跨标签搜索已取消"
+        message.stringValue = local ? "当前搜索已取消" : "跨标签搜索已取消"
     }
-    func windowWillClose(_ notification: Notification) { invalidateAcross() }
+    func windowWillClose(_ notification: Notification) { invalidateAcross(); cached = nil }
     private func findAcross(backwards: Bool) {
         invalidateAcross()
         let editors = allEditors()
@@ -175,7 +240,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         let queryText = query.stringValue, searchOptions = options
         let selection = active.selectedRange()
         let selectionSnapshot = active.editingSelectionSnapshot
-        let previousZero = lastEditor === active && lastQuery == queryText && selection == lastZero ? lastZero : nil
+        let previousZero = lastEditor === active && lastOptions == searchOptions && lastQuery.utf16.elementsEqual(queryText.utf16) && selection == lastZero ? lastZero : nil
         let cancellation = SearchCancellation()
         acrossCancellation = cancellation
         let generation = acrossGeneration
@@ -209,6 +274,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
                     target.scrollRangeToVisible(hit.range)
                     self.lastZero = hit.range.length == 0 ? hit.range : nil
                     self.lastEditor = target
+                    self.lastOptions = searchOptions
                     self.lastQuery = queryText
                     self.message.stringValue = "共 \(scan.total) 处匹配，位于第 \(hit.document + 1) 个标签"
                 }
@@ -221,28 +287,57 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         invalidateAcross()
         guard let editor = editor() else { return }
         guard (editor as? SQLTextView)?.multipleSelections == nil else { message.stringValue = "多选区请直接输入替换，或使用全部替换"; return }
-        do {
-            let text = editor.string, range = editor.selectedRange(), expression = try SearchEngine.expression(query.stringValue, options: options)
-            let all = expression.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length))
-            guard let match = all.first(where: { $0.range == range }) else { find(backwards: false); return }
-            let template = options.regex ? replacement.stringValue : NSRegularExpression.escapedTemplate(for: replacement.stringValue)
-            let value = expression.replacementString(for: match, in: text, offset: 0, template: template)
-            guard editor.shouldChangeText(in: range, replacementString: value) else { return }
-            editor.textStorage?.replaceCharacters(in: range, with: value); editor.didChangeText()
-            editor.setSelectedRange(NSRange(location: range.location + (value as NSString).length, length: 0)); lastZero = nil
-            message.stringValue = "已替换 1 处"
-        } catch { report(error) }
+        let term = query.stringValue, settings = options, range = editor.selectedRange(), replacementText = replacement.stringValue
+        runCurrent(editor, work: { text, token -> String? in
+            let expression = try SearchEngine.expression(term, options: settings)
+            let template = settings.regex ? replacementText : NSRegularExpression.escapedTemplate(for: replacementText)
+            var value: String?
+            expression.enumerateMatches(in: text, options: .reportProgress, range: NSRange(location: 0, length: text.utf16.count)) { match, _, stop in
+                if token.isCancelled { stop.pointee = true; return }
+                guard let match, match.range.location >= range.location else { return }
+                stop.pointee = true
+                if match.range == range { value = expression.replacementString(for: match, in: text, offset: 0, template: template) }
+            }
+            return value
+        }, apply: { [weak self] value in
+            guard let self else { return }
+            guard self.replacement.stringValue.utf16.elementsEqual(replacementText.utf16) else {
+                self.message.stringValue = "替换内容已改变，请重新替换"; return
+            }
+            guard let value else { self.find(backwards: false); return }
+            guard editor.isEditable, editor.shouldChangeText(in: range, replacementString: value) else {
+                self.message.stringValue = "当前文档无法编辑"; return
+            }
+            editor.textStorage?.replaceCharacters(in: range, with: value)
+            editor.didChangeText()
+            editor.setSelectedRange(NSRange(location: range.location + value.utf16.count, length: 0))
+            self.lastZero = nil
+            self.message.stringValue = "已替换 1 处"
+        })
     }
     @objc private func replaceAll(_ sender: Any?) {
         invalidateAcross()
         guard let editor = editor() else { return }
-        do {
-            let text = editor.string, (result, count) = try SearchEngine.replaceAll(text, query: query.stringValue, replacement: replacement.stringValue, options: options)
-            guard count > 0 else { message.stringValue = "没有找到匹配项"; return }
-            let range = NSRange(location: 0, length: (text as NSString).length)
-            guard editor.shouldChangeText(in: range, replacementString: result) else { return }
-            editor.textStorage?.replaceCharacters(in: range, with: result); editor.didChangeText(); lastZero = nil
-            message.stringValue = "已替换 \(count) 处"
-        } catch { report(error) }
+        guard editor.isEditable else { message.stringValue = "当前文档无法编辑"; return }
+        let term = query.stringValue, settings = options, value = replacement.stringValue
+        runCurrent(editor, work: { text, token in
+            let document = BufferReplacement.Document(id: UUID(), text: text, editable: true)
+            return try BufferReplacement.prepare([document], query: term, replacement: value,
+                                                 options: settings, cancellation: token).edits.first
+        }, apply: { [weak self] edit in
+            guard let self else { return }
+            guard self.replacement.stringValue.utf16.elementsEqual(value.utf16) else {
+                self.message.stringValue = "替换内容已改变，请重新替换"; return
+            }
+            guard let edit else { self.message.stringValue = "没有需要修改的匹配项"; return }
+            let range = NSRange(location: 0, length: edit.original.utf16.count)
+            guard editor.isEditable, editor.shouldChangeText(in: range, replacementString: edit.replacement) else {
+                self.message.stringValue = "当前文档无法编辑"; return
+            }
+            editor.textStorage?.replaceCharacters(in: range, with: edit.replacement)
+            editor.didChangeText()
+            self.lastZero = nil
+            self.message.stringValue = "已替换 \(edit.count) 处"
+        })
     }
 }
