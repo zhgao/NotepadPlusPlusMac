@@ -10,13 +10,17 @@ final class SQLTextView: NSTextView {
     }
     private let documentUndoManager = UndoManager()
     override var undoManager: UndoManager? { documentUndoManager }
+    let folding = FoldLayout()
     var multipleSelections: [MultiSelection.Selection]?
     var updatingMultipleSelections = false
     var composition: Composition?
     var updatingPreview = false
     var onCompositionChanged: ((Bool) -> Void)?
     override var string: String {
-        willSet { if !updatingPreview && composition != nil { finishComposition(nil) } }
+        willSet {
+            if !updatingPreview && composition != nil { finishComposition(nil) }
+            if !folding.blocks.isEmpty { installFolds([]) }
+        }
     }
     var multiIndentation: (() -> IndentationSettings)?
     var multiNewline: ((Int) -> String)?
@@ -36,15 +40,18 @@ final class SQLTextView: NSTextView {
     var onPlainTab: (() -> Bool)?
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
         guard isEditable else { return false }
+        if !folding.hidden.isEmpty { setFolds([]) }
         return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
     }
     override func setSelectedRange(_ charRange: NSRange) {
+        revealFold(charRange)
         let cleared = !updatingMultipleSelections && multipleSelections != nil
         if !updatingMultipleSelections { multipleSelections = nil; needsDisplay = true }
         super.setSelectedRange(charRange)
         if cleared { onMultiSelectionChanged?() }
     }
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        if !folding.hidden.isEmpty { for range in ranges { revealFold(range.rangeValue) } }
         if !updatingMultipleSelections && ranges.count > 1 { setEditingSelections(ranges.map { MultiSelection.Selection($0.rangeValue) }); return }
         if !updatingMultipleSelections { multipleSelections = nil; needsDisplay = true }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
@@ -199,7 +206,7 @@ final class LineRuler: NSRulerView {
     init(scrollView: NSScrollView, editor: NSTextView) {
         self.editor = editor
         super.init(scrollView: scrollView, orientation: .verticalRuler)
-        ruleThickness = 48
+        ruleThickness = 64
         clientView = editor
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -220,6 +227,11 @@ final class LineRuler: NSRulerView {
     }
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if point.x >= ruleThickness - 16, let view = editor as? SQLTextView, !view.hasMarkedText(),
+           view.multipleSelections == nil, let row = line(at: point.y), view.folding.blocks[row] != nil {
+            view.setFolds(view.folding.collapsed.symmetricDifference([row]))
+            return
+        }
         guard point.x >= 0 && point.x < 16, let line = line(at: point.y), let document else { return }
         document.bookmarks.toggle(line); needsDisplay = true
     }
@@ -230,17 +242,27 @@ final class LineRuler: NSRulerView {
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: max(9, (editor.font?.pointSize ?? 13) - 2), weight: .regular), .foregroundColor: NSColor.secondaryLabelColor]
         var index = 0, line = 1
         let offset = editor.textContainerOrigin.y - (scrollView?.contentView.bounds.origin.y ?? 0)
+        let folding = (editor as? SQLTextView)?.folding
         while index < text.length {
+            if folding?.lines.contains(line - 1) == true {
+                index = NSMaxRange(text.lineRange(for: NSRange(location: index, length: 0)))
+                line += 1
+                continue
+            }
             let glyph = layout.glyphIndexForCharacter(at: index)
             let y = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + offset
             if y > rect.maxY { break }
-            if y + 20 >= rect.minY { if document?.bookmarks.lines.contains(line - 1) == true { NSColor.systemBlue.setFill(); NSBezierPath(ovalIn: NSRect(x: 3, y: y + 3, width: 7, height: 7)).fill() }; let label = "\(line)" as NSString; let size = label.size(withAttributes: attrs); label.draw(at: NSPoint(x: ruleThickness - size.width - 7, y: y), withAttributes: attrs) }
+            if y + 20 >= rect.minY, let folding, folding.blocks[line - 1] != nil {
+                let mark = folding.collapsed.contains(line - 1) ? "⊞" : "⊟"
+                (mark as NSString).draw(at: NSPoint(x: ruleThickness - 15, y: y), withAttributes: attrs)
+            }
+            if y + 20 >= rect.minY { if document?.bookmarks.lines.contains(line - 1) == true { NSColor.systemBlue.setFill(); NSBezierPath(ovalIn: NSRect(x: 3, y: y + 3, width: 7, height: 7)).fill() }; let label = "\(line)" as NSString; let size = label.size(withAttributes: attrs); label.draw(at: NSPoint(x: ruleThickness - size.width - 19, y: y), withAttributes: attrs) }
             let range = text.lineRange(for: NSRange(location: index, length: 0)); index = NSMaxRange(range); line += 1
         }
         if text.length == 0 || text.character(at: text.length - 1) == 10 || text.character(at: text.length - 1) == 13 {
             let y = layout.extraLineFragmentRect.minY + offset
             if document?.bookmarks.lines.contains(line - 1) == true { NSColor.systemBlue.setFill(); NSBezierPath(ovalIn: NSRect(x: 3, y: y + 3, width: 7, height: 7)).fill() }
-            ("\(line)" as NSString).draw(at: NSPoint(x: ruleThickness - 15, y: y), withAttributes: attrs)
+            ("\(line)" as NSString).draw(at: NSPoint(x: ruleThickness - 27, y: y), withAttributes: attrs)
         }
         _ = container
         NSColor.separatorColor.setFill(); NSRect(x: ruleThickness - 1, y: rect.minY, width: 1, height: rect.height).fill()
@@ -722,6 +744,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         vm.addItem(withTitle: "只读编辑模式", action: #selector(toggleReadOnly(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "显示空白字符", action: #selector(toggleWhitespace(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "自动换行", action: #selector(toggleWrap(_:)), keyEquivalent: "")
+        addFoldCommands(vm)
         vm.addItem(withTitle: "放大字体", action: #selector(zoomIn(_:)), keyEquivalent: "+")
         vm.addItem(withTitle: "缩小字体", action: #selector(zoomOut(_:)), keyEquivalent: "-")
         vm.addItem(withTitle: "恢复默认字号", action: #selector(resetZoom(_:)), keyEquivalent: "0")
@@ -815,6 +838,10 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(changeFold(_:)) {
+            guard editors.indices.contains(current), let view = editors[current] as? SQLTextView else { return false }
+            return !view.folding.blocks.isEmpty && view.multipleSelections == nil && !view.hasMarkedText()
+        }
         if menuItem.action == #selector(toggleKeepDrafts(_:)) { menuItem.state = keepsDrafts ? .on : .off; return true }
         if menuItem.action == #selector(toggleWorkspace(_:)) { menuItem.state = workspaceSidebarItem?.isCollapsed == false ? .on : .off }
         if [#selector(openContainingFolderAsWorkspace(_:)), #selector(locateFileInWorkspace(_:))].contains(menuItem.action) { return documents.indices.contains(current) && documents[current].url != nil }
@@ -873,6 +900,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         scheduleSyntax(editor: editors[current], document: documents[current]); updateStatus()
     }
     func scheduleSyntax(editor: NSTextView, document: Document) {
+        (editor as? SQLTextView)?.installFolds([])
         document.syntaxGeneration += 1
         document.syntaxWorker.invalidate()
         let generation = document.syntaxGeneration, text = editor.string, language = document.language
@@ -882,8 +910,10 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard language != .plain, length <= 500_000 else { return }
         document.syntaxWorker.submit(after: 0.15) { [weak editor, weak document] in
             let tokens = SyntaxHighlighter.tokens(in: text, language: language)
+            let blocks = FoldBlock.parse(text, language: language, tokens: tokens)
             DispatchQueue.main.async { [weak editor, weak document] in
-                guard let editor, let document, document.syntaxGeneration == generation, let layout = editor.layoutManager else { return }
+                guard let editor, let document, document.syntaxGeneration == generation, editor.string.utf16.elementsEqual(text.utf16), let layout = editor.layoutManager else { return }
+                (editor as? SQLTextView)?.installFolds(blocks)
                 for token in tokens {
                     let color: NSColor
                     switch token.kind { case .keyword: color = .systemBlue; case .string: color = .systemRed; case .number: color = .systemPurple; case .comment: color = .systemGreen }
@@ -1267,6 +1297,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.onPlainTab = { [weak self, weak editor] in guard let self, let editor, self.resolvedIndentation(for: editor).useSpaces else { return false }; let count = self.resolvedIndentation(for: editor).spacesToNextStop(in: editor.string as NSString, at: editor.selectedRange().location); editor.insertText(String(repeating: " ", count: count), replacementRange: editor.selectedRange()); return true }
         editor.textColor = .textColor; editor.backgroundColor = .textBackgroundColor; editor.insertionPointColor = .textColor
         editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular); editor.isVerticallyResizable = true; editor.isHorizontallyResizable = true; editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); editor.textContainer?.widthTracksTextView = false
+        editor.layoutManager?.delegate = editor.folding
         editor.allowsUndo = true; editor.usesFindBar = true; editor.delegate = self; scroll.documentView = editor; editors.append(editor)
         applyIndentationStyle(to: editor)
         editor.layoutManager?.showsInvisibleCharacters = showsWhitespace
