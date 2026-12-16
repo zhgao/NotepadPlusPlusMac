@@ -40,7 +40,6 @@ final class SQLTextView: NSTextView {
     var onPlainTab: (() -> Bool)?
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
         guard isEditable else { return false }
-        if !folding.hidden.isEmpty { setFolds([]) }
         return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
     }
     override func setSelectedRange(_ charRange: NSRange) {
@@ -58,6 +57,7 @@ final class SQLTextView: NSTextView {
     }
     override func draw(_ dirtyRect: NSRect) { super.draw(dirtyRect); drawAdditionalSelections() }
     override func didChangeText() {
+        if folding.needsRelayout { setFolds(folding.collapsed) }
         columnSelectionAnchor = nil
         if !updatingMultipleSelections { multipleSelections = nil; needsDisplay = true }
         super.didChangeText()
@@ -900,11 +900,14 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         scheduleSyntax(editor: editors[current], document: documents[current]); updateStatus()
     }
     func scheduleSyntax(editor: NSTextView, document: Document) {
-        (editor as? SQLTextView)?.installFolds([])
         document.syntaxGeneration += 1
         document.syntaxWorker.invalidate()
         let generation = document.syntaxGeneration, text = editor.string, language = document.language
         let length = (text as NSString).length
+        if let view = editor as? SQLTextView, view.folding.language != language || length > 500_000 {
+            view.installFolds([])
+            view.folding.language = language
+        }
         guard let layout = editor.layoutManager else { return }
         layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: length))
         guard language != .plain, length <= 500_000 else { return }
@@ -1298,6 +1301,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.textColor = .textColor; editor.backgroundColor = .textBackgroundColor; editor.insertionPointColor = .textColor
         editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular); editor.isVerticallyResizable = true; editor.isHorizontallyResizable = true; editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); editor.textContainer?.widthTracksTextView = false
         editor.layoutManager?.delegate = editor.folding
+        editor.textStorage?.delegate = editor.folding
         editor.allowsUndo = true; editor.usesFindBar = true; editor.delegate = self; scroll.documentView = editor; editors.append(editor)
         applyIndentationStyle(to: editor)
         editor.layoutManager?.showsInvisibleCharacters = showsWhitespace

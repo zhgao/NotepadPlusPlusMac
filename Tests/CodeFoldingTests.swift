@@ -80,8 +80,60 @@ import AppKit
         precondition(app.save(0, forcePanel: false))
         let saved = try Data(contentsOf: path)
         precondition(saved == Data(source.utf8))
+        func settle() {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        }
+        let prefix = "// 中文😀\r\n"
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        view.insertText(prefix, replacementRange: view.selectedRange())
+        precondition(view.folding.collapsed == [1, 2] && view.string == prefix + source)
+        settle()
+        precondition(view.folding.collapsed == [1, 2])
+        precondition(view.folding.blocks[1]?.start == prefix.utf16.count)
+        view.undoManager!.undo()
+        settle()
+        precondition(view.string == source && view.folding.collapsed == [0, 1])
+        view.undoManager!.redo()
+        settle()
+        precondition(view.string == prefix + source && view.folding.collapsed == [1, 2])
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        view.insertText(" // after", replacementRange: view.selectedRange())
+        settle()
+        precondition(view.folding.collapsed == [1, 2])
+        view.setSelectedRange((view.string as NSString).range(of: "中文", options: .backwards))
+        precondition(view.folding.collapsed.isEmpty)
+        execute(10)
+        doc.language = .plain
+        app.scheduleSyntax(editor: view, document: doc)
+        precondition(view.folding.collapsed.isEmpty && view.folding.hidden.isEmpty)
+        doc.language = .swift
+        view.string = source
+        app.scheduleSyntax(editor: view, document: doc)
+        settle()
+        execute(10)
         view.insertText("x", replacementRange: NSRange(location: 0, length: 0))
-        precondition(view.folding.collapsed.isEmpty && view.string == "x" + source)
+        settle()
+        precondition(view.folding.collapsed == [1] && view.string == "x" + source)
+        // Identical blocks cannot be distinguished by header text alone.
+        let repeated = "if ok {\n    call()\n}\n"
+        view.string = repeated + repeated
+        app.scheduleSyntax(editor: view, document: doc)
+        settle()
+        view.setFolds([0])
+        view.insertText("", replacementRange: NSRange(location: 0, length: repeated.utf16.count))
+        settle()
+        precondition(view.string == repeated && view.folding.collapsed.isEmpty && view.folding.hidden.isEmpty)
+        view.string = repeated + repeated
+        app.scheduleSyntax(editor: view, document: doc)
+        settle()
+        view.setFolds([3])
+        view.insertText("", replacementRange: NSRange(location: 0, length: repeated.utf16.count))
+        settle()
+        precondition(view.string == repeated && view.folding.collapsed == [0])
+        // A new comment delimiter can change syntax far beyond the edited range.
+        view.insertText("/*\n", replacementRange: NSRange(location: 0, length: 0))
+        settle()
+        precondition(view.folding.collapsed.isEmpty && view.folding.hidden.isEmpty)
         print("Native layout, folding commands, navigation, editing and save passed")
     }
 }

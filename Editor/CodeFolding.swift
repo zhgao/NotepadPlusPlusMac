@@ -84,7 +84,57 @@ struct FoldBlock {
     }
 }
 
-final class FoldLayout: NSObject, NSLayoutManagerDelegate {
+final class FoldLayout: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate {
+    var language: SyntaxLanguage = .plain
+    var needsRelayout = false
+
+    // AppKit reports the new range, including edits from undo and redo. Remap
+    // before the layout manager generates glyphs for the changed storage.
+    func textStorage(_ storage: NSTextStorage, didProcessEditing mask: NSTextStorageEditActions,
+                     range edited: NSRange, changeInLength delta: Int) {
+        guard mask.contains(.editedCharacters), !blocks.isEmpty else { return }
+        guard !collapsed.isEmpty else { blocks.removeAll(); return }
+        let oldEnd = NSMaxRange(edited) - delta
+        var mapped = [Int: FoldBlock]()
+        var retained = Set<Int>()
+        var metrics: TextMetrics?
+        for block in blocks.values {
+            let next: FoldBlock
+            if edited.location > block.hidden.upperBound {
+                next = block
+            } else if oldEnd <= block.start {
+                let start = block.start + delta
+                guard start >= 0 && start < storage.length else { continue }
+                if metrics == nil { metrics = TextMetrics(storage.string) }
+                guard let metrics else { continue }
+                let line = metrics.lineNumber(at: start) - 1
+                guard metrics.starts[line] == start else { continue }
+                let hidden = (block.hidden.lowerBound + delta)..<(block.hidden.upperBound + delta)
+                next = FoldBlock(line: line, last: line + (block.last - block.line),
+                                 level: block.level, start: start, hidden: hidden)
+            } else {
+                // The header, body or closing line changed. Wait for the new parse.
+                continue
+            }
+            mapped[next.line] = next
+            if collapsed.contains(block.line) { retained.insert(next.line) }
+        }
+        needsRelayout = needsRelayout || retained.count != collapsed.count
+        blocks = mapped
+        updateHidden(retained)
+    }
+
+    func updateHidden(_ headers: Set<Int>) {
+        collapsed = headers
+        hidden = IndexSet()
+        lines = IndexSet()
+        for line in headers.sorted() {
+            guard let block = blocks[line], !lines.contains(line) else { continue }
+            hidden.insert(integersIn: block.hidden)
+            lines.insert(integersIn: (line + 1)...block.last)
+        }
+    }
+
     var blocks = [Int: FoldBlock]()
     var collapsed = Set<Int>()
     var hidden = IndexSet()
@@ -102,23 +152,25 @@ final class FoldLayout: NSObject, NSLayoutManagerDelegate {
 
 extension SQLTextView {
     func installFolds(_ blocks: [FoldBlock]) {
-        folding.blocks = Dictionary(uniqueKeysWithValues: blocks.map { ($0.line, $0) })
-        if !folding.collapsed.isEmpty { setFolds([]) }
+        let fresh = Dictionary(uniqueKeysWithValues: blocks.map { ($0.line, $0) })
+        let retained = folding.collapsed.filter { line in
+            guard let old = folding.blocks[line], let new = fresh[line] else { return false }
+            return old.start == new.start && old.hidden == new.hidden
+        }
+        folding.blocks = fresh
+        if retained != folding.collapsed || folding.needsRelayout { setFolds(retained) }
         enclosingScrollView?.verticalRulerView?.needsDisplay = true
     }
 
     func setFolds(_ lines: Set<Int>) {
         guard let manager = layoutManager, let storage = textStorage else { return }
-        let state = folding
-        state.collapsed = lines
-        state.hidden = IndexSet()
-        state.lines = IndexSet()
-        for line in lines.sorted() {
-            guard let block = state.blocks[line], !state.lines.contains(line) else { continue }
-            state.hidden.insert(integersIn: block.hidden)
-            state.lines.insert(integersIn: (line + 1)...block.last)
+        folding.needsRelayout = false
+        folding.updateHidden(lines)
+        for line in lines where !folding.lines.contains(line) {
+            guard let block = folding.blocks[line] else { continue }
             if block.hidden.contains(selectedRange().location) || NSIntersectionRange(selectedRange(), NSRange(block.hidden)).length > 0 {
                 setSelectedRange(NSRange(location: block.start, length: 0))
+                break
             }
         }
         let all = NSRange(location: 0, length: storage.length)
