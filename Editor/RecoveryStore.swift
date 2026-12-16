@@ -12,6 +12,7 @@ struct RecoveryDocument: Codable, Equatable {
     let language: String?
     let cursor: Int?
     var selectionLength: Int?
+    var selections: SavedSelections?
     var bookmarks: [Int]?
     var readOnly: Bool?
     var scrollY: Double?

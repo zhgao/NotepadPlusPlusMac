@@ -12,6 +12,11 @@ import Darwin
         let original = Data("SELECT 1".utf8)
         let draft = "草稿🙂\n第二行"
         let sql = "SELECT 42"
+        var backward = MultiSelection.Selection(NSRange(location: 0, length: 6))
+        backward.anchor = 6
+        backward.head = 0
+        backward.preferredColumn = 7
+        let selections = [backward, MultiSelection.Selection(NSRange(location: 7, length: 2))]
         let suite = "CrashTest." + UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
         _ = NSApplication.shared
@@ -41,6 +46,7 @@ import Darwin
                 guard let url = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first(where: { $0.pathExtension == "json" }),
                       let snapshot = try? RecoveryStore.load(from: url), snapshot.documents.count == 2 else { continue }
                 if !changed {
+                    (app.editors[2] as! SQLTextView).setEditingSelections(selections)
                     app.documents[1].bookmarks.toggle(1)
                     app.toggleReadOnly(nil)
                     changed = true
@@ -68,6 +74,7 @@ import Darwin
         precondition(app.editors.map(\.string) == ["existing", draft, sql])
         precondition(app.current == 1 && app.editors[1].selectedRange() == NSRange(location: 2, length: 2))
         precondition(app.documents[1].bookmarks.lines == [1] && !app.editors[1].isEditable)
+        precondition((app.editors[2] as! SQLTextView).multipleSelections == selections)
         precondition(app.documents[2].language == .sql && app.documents[2].url == nil)
         precondition(app.documents[1].dirty && app.documents[2].dirty)
         let bytes = try Data(contentsOf: file)

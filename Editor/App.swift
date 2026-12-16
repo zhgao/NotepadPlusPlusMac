@@ -563,6 +563,10 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let length = matchingText ? min(max(0, item.selectionLength ?? 0), text.length - start) : 0
         let range = NSRange(location: start, length: length)
         editor.setSelectedRange(length == 0 ? range : text.rangeOfComposedCharacterSequences(for: range))
+        if matchingText, let saved = item.selections,
+           let selections = saved.restore(in: text, primary: range) {
+            (editor as? SQLTextView)?.setEditingSelections(selections)
+        }
         editor.isEditable = item.readOnly != true
         if matchingText, let lines = item.bookmarks, !lines.isEmpty {
             let count = TextMetrics(editor.string).starts.count
@@ -589,6 +593,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             item.encoding = doc.format.rawValue
             item.readOnly = !editor.isEditable
             item.selectionLength = range.length
+            item.selections = (editor as? SQLTextView)?.savedSelections
             item.scrollY = editor.visibleRect.minY
             if includingDrafts && doc.dirty { item.draft = recoveryDocument(at: i) }
             return item
@@ -1394,7 +1399,12 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 self.updateStatus()
             }
         }
-        editor.onMultiSelectionChanged = { [weak self, weak editor] in guard let self, let editor else { return }; if editor.multipleSelections != nil { self.clearSQLHighlight(editor) }; self.updateStatus() }
+        editor.onMultiSelectionChanged = { [weak self, weak editor, weak doc] in
+            guard let self, let editor else { return }
+            if editor.multipleSelections != nil { self.clearSQLHighlight(editor) }
+            if doc?.dirty == true && self.recoverySessionLock != nil { self.scheduleRecovery() }
+            self.updateStatus()
+        }
         editor.onUnsupportedMultipleCommand = { [weak self] in self?.status.stringValue = "此命令暂不支持多选区，可按 Esc 保留首个选区后操作" }
         editor.onMultipleStatus = { [weak self] value in self?.status.stringValue = value }
         editor.multiMetrics = { [weak doc] in doc?.metrics }
@@ -1701,6 +1711,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             item.bookmarks = documents[i].bookmarks.lines.sorted()
             item.readOnly = !editors[i].isEditable
             item.selectionLength = ((editors[i] as? SQLTextView)?.committedSelection ?? editors[i].selectedRange()).length
+            item.selections = (editors[i] as? SQLTextView)?.savedSelections
             item.scrollY = editors[i].visibleRect.minY
             return item
         }
@@ -1757,6 +1768,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             var state = SavedSession.Item(path: saved.originalPath ?? "", cursor: saved.cursor ?? 0,
                                           language: doc.language.rawValue, bookmarks: saved.bookmarks)
             state.selectionLength = saved.selectionLength
+            state.selections = saved.selections
             state.readOnly = saved.readOnly
             state.scrollY = saved.scrollY
             restoreEditorState(state, at: i, matchingText: true)

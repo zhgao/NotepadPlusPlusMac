@@ -9,6 +9,7 @@ struct SavedSession: Codable, Equatable {
         var encoding: String?
         var readOnly: Bool?
         var selectionLength: Int?
+        var selections: SavedSelections?
         var scrollY: Double?
         let bookmarks: [Int]?
         let bookmarkFingerprint: String?

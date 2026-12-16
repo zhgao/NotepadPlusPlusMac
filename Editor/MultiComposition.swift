@@ -10,6 +10,7 @@ extension SQLTextView {
     }
 
     var committedString: String { composition?.original ?? string }
+    var savedSelections: SavedSelections? { SavedSelections(composition?.selections ?? multipleSelections) }
     var committedSelection: NSRange { composition?.primary ?? selectedRange() }
 
     // AppKit owns the marked run at the primary caret. Keep transient replacements

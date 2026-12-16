@@ -72,6 +72,7 @@ import AppKit
             RunLoop.current.run(until: Date().addingTimeInterval(0.01))
         }
         precondition(backup?.text == original && backup?.cursor == 1 && backup?.selectionLength == 1)
+        precondition(backup?.selections?.restore(in: original as NSString, primary: selections[0].range) == selections)
         let file = root.appendingPathComponent("draft.txt")
         doc.url = file
         precondition(app.save(0, forcePanel: false))
