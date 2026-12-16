@@ -19,7 +19,6 @@ struct SQLColumnHighlighter {
         let whole = NSRange(location: 0, length: masked.length)
         guard let insert = try? NSRegularExpression(pattern: #"\bINSERT(?:\s+OR\s+(?:REPLACE|IGNORE|ABORT|FAIL|ROLLBACK)|\s+(?:LOW_PRIORITY|DELAYED|HIGH_PRIORITY|IGNORE))*\s+INTO\b"#, options: [.caseInsensitive]), let ins = insert.firstMatch(in: masked as String, range: whole) else { return nil }
         let start = lo + NSMaxRange(ins.range)
-        guard let open = (start..<hi).first(where: { mask[$0] == 40 }) else { return nil }
         func close(_ open: Int) -> Int? {
             var depth = 0
             for j in open..<hi {
@@ -49,14 +48,100 @@ struct SQLColumnHighlighter {
             add(b)
             return out
         }
-        guard let end = close(open) else { return nil }
-        let columns = split(open + 1, end)
-        let afterColumns = end + 1 - lo
-        let search = NSRange(location: afterColumns, length: masked.length - afterColumns)
-        guard !columns.isEmpty, columns.allSatisfy({ $0.length > 0 }),
-              let regex = try? NSRegularExpression(pattern: #"\s*(?:OVERRIDING\s+(?:SYSTEM|USER)\s+VALUE\s+)?VALUES?\b"#, options: [.caseInsensitive]),
-              let values = regex.firstMatch(in: masked as String, options: .anchored, range: search) else { return nil }
-        i = lo + NSMaxRange(values.range)
+        // Keep quoted identifiers opaque and consume @variables as one token.
+        // The lexer already replaced comments with whitespace and quotes with 1s.
+        func wordUnit(_ u: UInt16) -> Bool {
+            (65...90).contains(u) || (97...122).contains(u) || (48...57).contains(u) ||
+                u == 95 || u == 64 || u == 35 || u == 36 || (u >= 128 && !SQLLexer.isWhitespace(u))
+        }
+        func token() -> String? {
+            while i < hi && SQLLexer.isWhitespace(mask[i]) {
+                if interrupted(i) { return nil }
+                i += 1
+            }
+            guard i < hi, !interrupted(i) else { return nil }
+            let begin = i
+            if wordUnit(mask[i]) {
+                repeat {
+                    i += 1
+                    if interrupted(i) { return nil }
+                } while i < hi && wordUnit(mask[i])
+            } else if mask[i] == 1 {
+                repeat {
+                    i += 1
+                    if interrupted(i) { return nil }
+                } while i < hi && mask[i] == 1
+                return "<quoted>"
+            } else { i += 1 }
+            if i - begin > 12 { return "<identifier>" }
+            return String(decoding: mask[begin..<i], as: UTF16.self).uppercased()
+        }
+
+        // Never mistake an OUTPUT INTO destination list or a table hint for
+        // the columns of an INSERT that omitted its own column list.
+        i = start
+        var previous = ""
+        while true {
+            guard let part = token() else { return nil }
+            if part == "(" { break }
+            if !previous.isEmpty && previous != "." {
+                switch part {
+                case "OUTPUT", "VALUES", "SELECT", "EXEC", "EXECUTE", "INSERT": return nil
+                default: break
+                }
+            }
+            previous = part
+        }
+        guard !previous.isEmpty else { return nil }
+        if previous == "WITH" {
+            guard let hintEnd = close(i - 1) else { return nil }
+            i = hintEnd + 1
+            guard token() == "(" else { return nil }
+        }
+        guard let end = close(i - 1) else { return nil }
+        let columns = split(i, end)
+        guard !columns.isEmpty, columns.allSatisfy({ $0.length > 0 }) else { return nil }
+        i = end + 1
+        switch token() {
+        case "VALUES", "VALUE": break
+        case "OVERRIDING":
+            guard let mode = token(), mode == "SYSTEM" || mode == "USER",
+                  token() == "VALUE", let rows = token(), rows == "VALUE" || rows == "VALUES" else { return nil }
+        case "OUTPUT":
+            // Only a top-level VALUES starts the source rows. Skip complete
+            // function calls and output destination lists, including nested commas.
+            var hasExpression = false
+            var writingOutput = false
+            var returningOutput = false
+            while true {
+                guard let part = token() else { return nil }
+                if part == "VALUES" {
+                    guard hasExpression else { return nil }
+                    break
+                }
+                switch part {
+                case "SELECT", "EXEC", "EXECUTE", "DEFAULT", "INSERT", "UPDATE", "DELETE", "MERGE", "GO", ")":
+                    return nil
+                case "(":
+                    guard let last = close(i - 1) else { return nil }
+                    i = last + 1
+                    hasExpression = true
+                case "INTO":
+                    guard hasExpression, !writingOutput else { return nil }
+                    writingOutput = true
+                    hasExpression = false
+                case "OUTPUT":
+                    guard writingOutput, hasExpression, !returningOutput else { return nil }
+                    returningOutput = true
+                    hasExpression = false
+                case ",":
+                    guard hasExpression, !writingOutput || returningOutput else { return nil }
+                    hasExpression = false
+                default: hasExpression = true
+                }
+            }
+        default: return nil
+        }
         let column = columns.firstIndex { NSLocationInRange(position, $0) }
         guard column != nil || allowValue else { return nil }
         var hits: [NSRange] = []

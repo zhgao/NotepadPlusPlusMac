@@ -81,6 +81,17 @@ SQL 着色与列值关联共享字符串、带引号的标识符和注释识别�
 
 SQL 列值关联高亮参考 [SQL Column Highlighter](https://github.com/zhgao/npp-sql-column-highlighter)：在 INSERT 语句中单击列名高亮每行对应值，双击值反查列名；可在 SQL 菜单关闭。关联解析支持 PostgreSQL 的 `$tag$...$tag$` 和 `OVERRIDING SYSTEM VALUE`、MySQL 的 `INSERT IGNORE`、SQLite 的 `INSERT OR REPLACE`、SQL Server 的 `#temp` 及 Oracle 的 `q'[ ... ]'` 引号。可识别嵌套块注释和 CR-only 换行。点击注释不会触发关联，列值数量不符的行会跳过。仅针对有显式列名的 INSERT VALUES，尚未覆盖所有方言。
 
+SQL Server 的 [OUTPUT 子句](https://learn.microsoft.com/en-us/sql/t-sql/queries/output-clause-transact-sql?view=sql-server-ver17) 可以写入另一张表，也可以返回结果。编辑器在显式列名的 `INSERT INTO … VALUES` 中识别这两种写法，包含 `WITH (TABLOCK)` 一类表提示。下例中单击 `label` 会高亮两个中文值，反查第二个值会定位到插入列 `label`。输出表的列名 `auditName` 不参与关联。
+
+```sql
+INSERT INTO #items (id, label)
+OUTPUT INSERTED.label INTO @log (auditName)
+OUTPUT INSERTED.id
+VALUES (1, N'甲'), (2, N'乙');
+```
+
+解析器会跳过输出表达式里的函数参数、字符串和注释。没有显式插入列名、用 `SELECT`、`EXEC` 或 `DEFAULT VALUES` 提供数据时不建立列值关联。当前仍要求 `INTO`，未支持 `INSERT TOP`。本机优化构建上，含两段输出及 12 万组值的一条语句共 1,560,135 个 UTF-16 单元。正向查找和末值反查各测五次，解析中位耗时分别为 25.2 和 24.4 毫秒，不含界面绘制。
+
 SQL 关联高亮在选区稳定约 80 毫秒后开始后台解析。移动光标、编辑、切换标签或关闭关联高亮时，旧任务会收到取消信号。长语句按每批最多 128 个值分批绘制，后续批次会重新核对当前标签、选区和任务。文档超过 200 万个 UTF-16 单元时暂停关联高亮。
 
 构建应用包：`bash scripts/package.sh`，生成 `dist/Notepad++Mac.app`。项目独立实现，参考 [Notepad++ 官方项目](https://github.com/notepad-plus-plus/notepad-plus-plus) 的基础编辑功能，并未包含其源码。

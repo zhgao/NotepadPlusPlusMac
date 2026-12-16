@@ -9,6 +9,7 @@ import Foundation
             for (a, e) in zip(actual, expected) { precondition(a.0 == e.0 && a.1 == e.1, "Unexpected token: \(a)") }
         }
         check("SELECT 'from 42', x FROM t -- WHERE 5", .sql, [("SELECT", .keyword), ("'from 42'", .string), ("FROM", .keyword), ("-- WHERE 5", .comment)])
+        check("oUtPuT INSERTED.id, deleted.x", .sql, [("oUtPuT", .keyword), ("INSERTED", .keyword), ("deleted", .keyword)])
         check("# if 42\ndef f():\n  return '中文'", .python, [("# if 42", .comment), ("def", .keyword), ("return", .keyword), ("'中文'", .string)])
         check("const x = \"if //\"; // return", .javascript, [("const", .keyword), ("\"if //\"", .string), ("// return", .comment)])
         check("{\"x\": true, \"y\": -12}", .json, [("\"x\"", .string), ("true", .keyword), ("\"y\"", .string), ("12", .number)])

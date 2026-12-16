@@ -66,6 +66,29 @@ import AppKit
         }
         precondition(highlighted("name") && highlighted("李四"))
         precondition(!highlighted("note") && !highlighted("张三") && !highlighted("id"))
+        let output = "INSERT INTO #t (id, label) OUTPUT INSERTED.label INTO @log (auditName) VALUES (1, N'甲'), (2, N'乙');" as NSString
+        editor.string = output as String
+        func painted(_ token: String) -> Bool {
+            editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: output.range(of: token).location, effectiveRange: nil) != nil
+        }
+        func select(_ token: String, reverse: Bool = false) {
+            editor.setSelectedRange(output.range(of: token))
+            delegate.highlightSQL(editor, allowValue: reverse)
+        }
+        func waitForColor(_ token: String) {
+            let limit = Date().addingTimeInterval(3)
+            while !painted(token) && Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            precondition(painted(token))
+        }
+        select("label")
+        waitForColor("乙")
+        precondition(painted("甲") && painted("label") && !painted("auditName") && !painted("INSERTED"))
+        select("乙", reverse: true)
+        waitForColor("label")
+        precondition(!painted("甲") && painted("乙") && !painted("auditName"))
+        select("auditName", reverse: true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        precondition(!painted("label") && !painted("乙") && !painted("auditName"))
         editor.string = "let x = 42 // return"; document.language = .swift
         delegate.scheduleSyntax(editor: editor, document: document)
         let swiftDeadline = Date().addingTimeInterval(3)
