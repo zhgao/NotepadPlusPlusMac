@@ -36,27 +36,32 @@ enum SyntaxHighlighter {
     static func keywords(for language: SyntaxLanguage) -> Set<String> { words[language] ?? [] }
     static func tokens(in text: String, language: SyntaxLanguage) -> [Token] {
         guard language != .plain else { return [] }
+        var literals = [Token]()
+        let scanned = language == .sql || language == .swift || language == .cpp
+        let source = scanned ? maskedSource(text, language: language, tokens: &literals) : text
         let comment: String
-        switch language { case .sql: comment = "--[^\\r\\n]*|#[^\\r\\n]*|/\\*[\\s\\S]*?(?:\\*/|$)"; case .python: comment = "#[^\\r\\n]*"; case .javascript, .swift, .c, .cpp, .java, .go: comment = "//[^\\r\\n]*|/\\*[\\s\\S]*?(?:\\*/|$)"; default: comment = "(?!)" }
+        switch language { case .python: comment = "#[^\\r\\n]*"; case .javascript, .c, .java, .go: comment = "//[^\\r\\n]*|/\\*[\\s\\S]*?(?:\\*/|$)"; default: comment = "(?!)" }
         let string: String
         switch language {
-        case .sql: string = "'(?:''|\\\\[\\s\\S]|[^'])*'?|\"(?:\"\"|[^\"])*\"?|`[^`]*`?"
+        case .sql, .swift, .cpp: string = "(?!)"
         case .python: string = "\"\"\"[\\s\\S]*?(?:\"\"\"|$)|'''[\\s\\S]*?(?:'''|$)|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?|'(?:\\\\.|[^'\\\\\\r\\n])*'?"
         case .javascript: string = "\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?|'(?:\\\\.|[^'\\\\\\r\\n])*'?|`(?:\\\\[\\s\\S]|[^`\\\\])*`?"
-        case .swift, .java: string = "\"\"\"[\\s\\S]*?(?:\"\"\"|$)|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?" + (language == .java ? "|'(?:\\\\.|[^'\\\\\\r\\n])*'?" : "")
-        case .c, .cpp: string = "\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?|'(?:\\\\.|[^'\\\\\\r\\n])*'?"
+        case .java: string = "\"\"\"[\\s\\S]*?(?:\"\"\"|$)|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?" + "|'(?:\\\\.|[^'\\\\\\r\\n])*'?"
+        case .c: string = "\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?|'(?:\\\\.|[^'\\\\\\r\\n])*'?"
         case .go: string = "`[^`]*`?|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?|'(?:\\\\.|[^'\\\\\\r\\n])*'?"
         default: string = "\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?"
         }
         let pattern = "(?<comment>\(comment))|(?<string>\(string))|(?<number>\\b(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\\b)|(?<word>\\b[A-Za-z_][A-Za-z_0-9]*\\b)"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let ns = text as NSString
-        return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+        let ordinary: [Token] = regex.matches(in: source, range: NSRange(location: 0, length: ns.length)).compactMap { m in
             if m.range(withName: "comment").location != NSNotFound { return Token(range: m.range, kind: .comment) }
             if m.range(withName: "string").location != NSNotFound { return Token(range: m.range, kind: .string) }
             if m.range(withName: "number").location != NSNotFound { return Token(range: m.range, kind: .number) }
             let word = ns.substring(with: m.range); let key = language == .sql ? word.uppercased() : word
             return words[language]?.contains(key) == true ? Token(range: m.range, kind: .keyword) : nil
         }
+        guard !literals.isEmpty else { return ordinary }
+        return (literals + ordinary).sorted { $0.range.location < $1.range.location }
     }
 }
