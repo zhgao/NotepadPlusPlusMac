@@ -78,13 +78,48 @@ struct SQLColumnHighlighter {
             return String(decoding: mask[begin..<i], as: UTF16.self).uppercased()
         }
 
-        // Never mistake an OUTPUT INTO destination list or a table hint for
-        // the columns of an INSERT that omitted its own column list.
-        // Only accept optional INTO at a statement boundary. Preserve explicit
-        // INSERT INTO after a CTE or a dialect-specific conflict modifier.
+        func identifier(_ word: String?) -> Bool {
+            guard let word else { return false }
+            if word == "<quoted>" { return units[tokenStart] != 39 }
+            switch word {
+            case "INTO", "SELECT", "VALUES", "EXEC", "EXECUTE", "INSERT", "WITH", "PERCENT", "@", "#", "##": return false
+            default: return wordUnit(mask[tokenStart]) && !(48...57).contains(mask[tokenStart])
+            }
+        }
+
+        // Skip complete CTE definitions, including optional column lists and
+        // nested calls. Only the outer command may supply the INSERT target.
         i = lo
+        var command = token()
+        let hasCTE = command == "WITH"
+        if hasCTE {
+            var name = token()
+            if name == "RECURSIVE" { name = token() }
+            while true {
+                guard identifier(name) else { return nil }
+                var part = token()
+                if part == "(" {
+                    guard let last = close(i - 1) else { return nil }
+                    i = last + 1
+                    part = token()
+                }
+                guard part == "AS" else { return nil }
+                part = token()
+                if part == "NOT" {
+                    guard token() == "MATERIALIZED" else { return nil }
+                    part = token()
+                } else if part == "MATERIALIZED" { part = token() }
+                guard part == "(", let last = close(i - 1) else { return nil }
+                i = last + 1
+                command = token()
+                if command != "," { break }
+                name = token()
+            }
+            guard command == "INSERT" else { return nil }
+        }
+        let commandStart = tokenStart
         var target: String?
-        if token() == "INSERT" {
+        if command == "INSERT" {
             let modifier = token()
             if modifier == "TOP" {
                 guard token() == "(", let last = close(i - 1),
@@ -100,19 +135,12 @@ struct SQLColumnHighlighter {
             }
         }
         if target == nil {
-            let masked = String(decoding: mask[lo..<hi], as: UTF16.self)
-            let whole = NSRange(location: 0, length: hi - lo)
+            let start = hasCTE ? commandStart : lo
+            let masked = String(decoding: mask[start..<hi], as: UTF16.self)
+            let whole = NSRange(location: 0, length: hi - start)
             guard let ins = explicitInsert.firstMatch(in: masked, range: whole) else { return nil }
-            i = lo + NSMaxRange(ins.range)
+            i = start + NSMaxRange(ins.range)
             target = token()
-        }
-        func identifier(_ word: String?) -> Bool {
-            guard let word else { return false }
-            if word == "<quoted>" { return units[tokenStart] != 39 }
-            switch word {
-            case "INTO", "SELECT", "VALUES", "EXEC", "EXECUTE", "INSERT", "WITH", "PERCENT", "@", "#", "##": return false
-            default: return wordUnit(mask[tokenStart]) && !(48...57).contains(mask[tokenStart])
-            }
         }
         guard identifier(target) else { return nil }
         var part = token()

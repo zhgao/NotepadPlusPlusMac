@@ -9,6 +9,7 @@ enum SQLLexer {
 
     static func scan(_ units: [UInt16], position: Int? = nil,
                      isCancelled: () -> Bool = { false },
+                     emitBatch: (NSRange) -> Void = { _ in },
                      emit: (NSRange, Bool) -> Void = { _, _ in }) -> (mask: [UInt16], lo: Int, hi: Int)? {
         let n = units.count
         var mask = units, i = 0, lo = 0, hi = n
@@ -19,10 +20,43 @@ enum SQLLexer {
             nextCheck = index + 4096
             return isCancelled()
         }
+        // Delay recognition until the whole line is masked. A GO command can
+        // have a positive repeat count and comments, but no SQL on that line.
+        var candidate: Int?
+        func finishLine(_ end: Int) {
+            guard let start = candidate else { return }
+            candidate = nil
+            var before = start
+            while before > 0 && units[before - 1] != 10 && units[before - 1] != 13 {
+                guard isWhitespace(mask[before - 1]) else { return }
+                before -= 1
+            }
+            var p = start + 2
+            while p < end && isWhitespace(mask[p]) { p += 1 }
+            if p < end {
+                guard p > start + 2 else { return }
+                var positive = false
+                while p < end && (48...57).contains(mask[p]) {
+                    if mask[p] != 48 { positive = true }
+                    p += 1
+                }
+                guard positive else { return }
+                while p < end && isWhitespace(mask[p]) { p += 1 }
+                guard p == end else { return }
+            }
+            emitBatch(NSRange(location: start, length: 2))
+            if let position {
+                if position < end { hi = start }
+                else { lo = end }
+            }
+        }
         // Keep quoted spans opaque but nonblank so trimming comments preserves quoted tokens.
         func blank(_ a: Int, _ b: Int, comment: Bool = false) {
             emit(NSRange(location: a, length: b - a), comment)
-            for p in a..<b { mask[p] = comment ? 32 : 1 }
+            for p in a..<b {
+                if candidate != nil && (units[p] == 10 || units[p] == 13) { finishLine(p) }
+                mask[p] = comment ? 32 : 1
+            }
         }
         var previousHash: (index: Int, end: Int)?
         func hashStartsComment(_ index: Int) -> Bool {
@@ -61,9 +95,17 @@ enum SQLLexer {
             }
             return !["INTO", "FROM", "JOIN", "TABLE", "UPDATE"].contains(previous)
         }
-        while i < n {
+        while i < hi {
             if interrupted(i) { return nil }
             let c = units[i], next: UInt16 = i + 1 < n ? units[i + 1] : 0
+            if c == 10 || c == 13 {
+                finishLine(i)
+                if i >= hi { break }
+            } else if (c == 71 || c == 103) && (next == 79 || next == 111) {
+                candidate = i
+            } else if c == 59 {
+                candidate = nil
+            }
             if c == 59, let position {
                 if i >= position { hi = i; break }
                 lo = i + 1
@@ -129,6 +171,7 @@ enum SQLLexer {
                 }; blank(start, i)
             } else { i += 1 }
         }
+        if i == n { finishLine(n) }
         guard lo <= hi, !isCancelled() else { return nil }
         return (mask, lo, hi)
     }

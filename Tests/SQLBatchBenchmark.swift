@@ -1,0 +1,23 @@
+import Foundation
+
+@main struct Benchmark {
+    static func main() {
+        let unit = "WITH src AS (SELECT 1 AS n)\r\nINSERT TOP ((SELECT n FROM src)) #t (id, label) VALUES (1, N'🙂甲')\r\nGO 2 -- split\r\n"
+        let sql = String(repeating: unit, count: 16000)
+        let text = sql as NSString
+        for option: NSString.CompareOptions in [[], .backwards] {
+            let col = text.range(of: "label", options: option)
+            let value = text.range(of: "N'🙂甲'", options: option)
+            var times = [Double]()
+            for _ in 0..<5 {
+                let t = ProcessInfo.processInfo.systemUptime
+                let hit = SQLColumnHighlighter.match(sql, position: col.location, allowValue: false)
+                times.append((ProcessInfo.processInfo.systemUptime - t) * 1000)
+                precondition(hit?.column == col && hit?.values == [value])
+                let reverse = SQLColumnHighlighter.match(sql, position: value.location + 2, allowValue: true)
+                precondition(reverse?.column == col && reverse?.values == [value])
+            }
+            print("length",text.length,"column",col.location,"median ms",times.sorted()[2])
+        }
+    }
+}

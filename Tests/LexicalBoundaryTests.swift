@@ -13,6 +13,9 @@ import Foundation
         let dollar = "$body$BEGIN; ' ) --\r\nEND $body$"
         let oracle = "q'[it's ; ) -- SELECT]'"
         check(.sql, "SELECT \(dollar), \(oracle) \(nested) FROM t", ["SELECT", dollar, oracle, nested, "FROM"])
+        check(.sql, "go 2 -- split\r\nSELECT [GO], 'GO', go FROM t\rGO /* end */\nGO",
+              ["go", "2", "-- split", "SELECT", "[GO]", "'GO'", "FROM", "GO", "/* end */", "GO"])
+        check(.sql, "GO;\nGO 0\nGO bad\nGO3\n/* GO */", ["0", "/* GO */"])
         check(.sql, "INSERT INTO #temp ([from]],x], n) VALUES ('甲', 12); # SELECT",
               ["INSERT", "INTO", "[from]],x]", "VALUES", "'甲'", "12", "# SELECT"])
         check(.sql, "INSERT TOP ((10)) PERCENT #t (n) VALUES (3); SELECT f(1) #comment",

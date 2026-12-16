@@ -6,7 +6,9 @@ extension SyntaxHighlighter {
     static func maskedSource(_ text: String, language: SyntaxLanguage, tokens: inout [Token]) -> String {
         let units = Array(text.utf16), n = units.count
         if language == .sql {
-            let result = SQLLexer.scan(units, emit: { range, comment in
+            let result = SQLLexer.scan(units, emitBatch: { range in
+                tokens.append(Token(range: range, kind: .keyword))
+            }, emit: { range, comment in
                 tokens.append(Token(range: range, kind: comment ? .comment : .string))
             })
             return String(decoding: result?.mask ?? units, as: UTF16.self)

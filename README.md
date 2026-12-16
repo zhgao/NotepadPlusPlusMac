@@ -92,13 +92,24 @@ VALUES (1, N'甲'), (2, N'乙');
 
 解析器会跳过输出表达式里的函数参数、字符串和注释。没有显式插入列名、用 `SELECT`、`EXEC` 或 `DEFAULT VALUES` 提供数据时不建立列值关联。
 
-在文首或分号后的 [SQL Server INSERT](https://learn.microsoft.com/en-us/sql/t-sql/statements/insert-transact-sql?view=sql-server-ver17) 语句中，可省略 `INTO`，也可使用 `TOP (表达式)` 和 `PERCENT`。例如单击下面的 `label` 会高亮两个中文值。高亮反映文本中列和值的位置关系，不预测数据库实际插入哪些行。带 CTE 的语句仍需显式写出 `INSERT INTO`，尚未把独占一行的 `GO` 识别为批次分隔符。
+在文首、分号或批次分隔符后的 [SQL Server INSERT](https://learn.microsoft.com/en-us/sql/t-sql/statements/insert-transact-sql?view=sql-server-ver17) 语句中，可省略 `INTO`，也可使用 `TOP (表达式)` 和 `PERCENT`。例如单击下面的 `label` 会高亮两个中文值。高亮反映文本中列和值的位置关系，不预测数据库实际插入哪些行。
 
 ```sql
 INSERT TOP (@limit) PERCENT #items (id, label)
 OUTPUT INSERTED.id INTO @log (auditID)
 VALUES (1, N'甲'), (2, N'乙');
 ```
+
+SQL 着色和列值关联共同识别 [GO 批次分隔符](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/sql-server-utilities-statements-go?view=sql-server-ver17)。`GO` 不区分大小写，需单独占行，可以带正整数次数和注释。字符串、注释和带括号的标识符中的 `GO` 不分隔批次。编辑器只识别文本边界，不执行批次。遇到 [WITH 公用表表达式](https://learn.microsoft.com/en-us/sql/t-sql/queries/with-common-table-expression-transact-sql?view=sql-server-ver17) 时，会跳过一个或多个定义和嵌套括号，定位外层 `INSERT`。下面第二批次的 `label` 只关联 `N'新'`。
+
+```sql
+INSERT INTO #items (id, label) VALUES (1, N'旧')
+GO -- 下一批次
+WITH src AS (SELECT 1 AS n)
+INSERT TOP ((SELECT n FROM src)) #items (id, label) VALUES (2, N'新')
+```
+
+当前只关联外层插入语句的显式列和值，未解析 CTE 内部的数据修改。没有分号或 `GO` 的连续语句仍可能无法区分。
 
 本机优化构建上，含两段输出及 12 万组值的一条语句共 1,560,135 个 UTF-16 单元。正向查找和末值反查各测五次，解析中位耗时分别为 25.2 和 24.4 毫秒，不含界面绘制。
 
