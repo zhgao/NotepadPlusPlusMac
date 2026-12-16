@@ -343,6 +343,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     let tabs = DocumentTabView()
     var documents: [Document] = []
     var editors: [NSTextView] = []
+    let fileOpening = FileOpening()
     let status = NSTextField(labelWithString: "")
     var autoIndentEnabled = true
     var appearanceSetting: EditorAppearance = .system
@@ -685,9 +686,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         filesSearchPanel?.show()
     }
     func openSearchHit(_ hit: FileSearchHit) {
-        openFiles([hit.url])
-        let canonical = hit.url.standardizedFileURL.resolvingSymlinksInPath()
-        guard let index = documents.firstIndex(where: { $0.diskTargetURL == canonical }) else { return }
+        openFiles([hit.url]) { [weak self] index in self?.navigate(hit, at: index) }
+    }
+    private func navigate(_ hit: FileSearchHit, at index: Int) {
         let editor = editors[index]
         guard FilesSearch.canNavigate(hit, in: editor.string) else {
             let alert = NSAlert(); alert.messageText = "文件内容已改变"; alert.informativeText = "搜索结果可能已过期；请重新搜索以更新结果。"; alert.runModal(); return
@@ -701,6 +702,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         appMenu.addItem(withTitle: "退出 Notepad++Mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = NSMenuItem(); bar.addItem(file); let menu = NSMenu(title: "文件"); file.submenu = menu
         for (title, action, key) in [("新建", #selector(newDocument(_:)), "n"), ("打开…", #selector(openDocument(_:)), "o"), ("保存", #selector(saveDocument(_:)), "s"), ("全部保存", #selector(saveAll(_:)), ""), ("另存为…", #selector(saveAs(_:)), "S"), ("关闭标签", #selector(closeTab(_:)), "w")] { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        menu.addItem(withTitle: "取消打开待处理文件", action: #selector(cancelOpening(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "打开文件夹为工作区…", action: #selector(openWorkspaceFolder(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "打开所在文件夹为工作区", action: #selector(openContainingFolderAsWorkspace(_:)), keyEquivalent: "")
         let recentItem = NSMenuItem(title: "最近打开的文件", action: nil, keyEquivalent: "")
@@ -886,6 +888,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(cancelOpening(_:)) { return fileOpening.active != nil }
         if menuItem.action == #selector(changeFold(_:)) {
             guard editors.indices.contains(current), let view = editors[current] as? SQLTextView else { return false }
             return !view.folding.blocks.isEmpty && view.multipleSelections == nil && !view.hasMarkedText()
@@ -1132,7 +1135,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         openFiles([URL(fileURLWithPath: path)])
     }
     @objc func clearRecentFileHistory(_ sender: Any?) { recentFilesStore?.clear() }
-    private func noteRecentFile(_ url: URL) {
+    func noteRecentFile(_ url: URL) {
         if !restoringSession { recentFilesStore?.note(url) }
     }
     @objc func trimTrailingWhitespace(_ sender: Any?) {
@@ -1375,43 +1378,21 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if panel.runModal() == .OK { openFiles(panel.urls, preferred: TextFileCodec.Format.allCases[sender.tag]) }
     }
     private func openBytes(_ data: Data, url: URL, canonical: URL, preferred: TextFileCodec.Format?) -> Bool {
-        let pair: (String, TextFileCodec.Format)
-        if let preferred {
-            guard let text = TextFileCodec.decode(data, as: preferred),
-                  TextFileCodec.encode(text, format: preferred) == data else { return false }
-            pair = (text, preferred)
-        } else {
-            guard let detected = TextFileCodec.decode(data) else { return false }
-            pair = detected
-        }
+        guard let file = try? PreparedFile(data: data, preferred: preferred) else { return false }
+        installFile(file, url: url, canonical: canonical)
+        return true
+    }
+    func installFile(_ file: PreparedFile, url: URL, canonical: URL) {
         newDocument(nil)
         let doc = documents[current], editor = editors[current]
-        doc.url = url; doc.diskTargetURL = canonical; doc.format = pair.1
-        doc.encodingWarning = TextFileCodec.warning(for: data, format: pair.1)
-        doc.text = pair.0; doc.diskSnapshot = data; doc.language = SyntaxLanguage.detect(url)
-        noteRecentFile(url); editor.string = pair.0
+        doc.url = url; doc.diskTargetURL = canonical; doc.format = file.format
+        doc.encodingWarning = file.warning
+        doc.text = file.text; doc.diskSnapshot = file.data; doc.language = SyntaxLanguage.detect(url)
+        noteRecentFile(url); editor.string = file.text
         applyIndentationStyle(to: editor)
         scheduleSyntax(editor: editor, document: doc)
         scheduleMetrics(editor: editor, document: doc)
         refresh()
-        return true
-    }
-    func openFiles(_ urls: [URL], preferred: TextFileCodec.Format? = nil) {
-        for url in urls {
-            do {
-                guard url.isFileURL else { throw NSError(domain: "NoteMac", code: 3, userInfo: [NSLocalizedDescriptionKey: "只支持打开本地文件。"]) }
-                let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
-                if let index = documents.firstIndex(where: { $0.diskTargetURL == canonical }) {
-                    tabs.selectTabViewItem(at: index); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(editors[index]); noteRecentFile(url); continue
-                }
-                let properties = try canonical.resourceValues(forKeys: [.isRegularFileKey])
-                guard properties.isRegularFile == true else { throw NSError(domain: "NoteMac", code: 4, userInfo: [NSLocalizedDescriptionKey: "请选择普通文本文件。"] ) }
-                let data = try Data(contentsOf: canonical)
-                guard openBytes(data, url: url, canonical: canonical, preferred: preferred) else {
-                    throw NSError(domain: "NoteMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法无损读取文件，请在“编码 → 按编码打开文件”中指定匹配的编码和 BOM。"])
-                }
-            } catch { NSAlert(error: error).runModal() }
-        }
     }
     @objc func saveDocument(_ sender: Any?) { _ = save(current, forcePanel: false) }
     @objc func saveAs(_ sender: Any?) { _ = save(current, forcePanel: true) }
@@ -1741,12 +1722,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let encodingLabel = TextFileCodec.label(document.format) + (document.encodingWarning == nil ? "" : " ⚠ 核对编码")
         status.toolTip = document.encodingWarning
         let mode = (editor.isEditable ? "INS" : "只读") + selectionMode
+        let opening = fileOpening.active.map { " 正在打开 " + $0.url.lastPathComponent + "  |" } ?? ""
         guard let metrics = document.metrics, metrics.length == text.length else {
-            status.stringValue = "  \(document.language.rawValue)       |       长度：\(text.length)    行列统计中…       |       \(encodingLabel)       |       \(mode)"
+            status.stringValue = opening + "  \(document.language.rawValue)       |       长度：\(text.length)    行列统计中…       |       \(encodingLabel)       |       \(mode)"
             return
         }
         let pos = metrics.position(in: text, offset: selected.location)
-        status.stringValue = "  \(document.language.rawValue)       |       长度：\(text.length)    行数：\(metrics.starts.count)       |       行：\(pos.line)    列：\(pos.column)    选中：\(selected.length)       |       \(metrics.lineEnding)       |       \(encodingLabel)       |       \(mode)"
+        status.stringValue = opening + "  \(document.language.rawValue)       |       长度：\(text.length)    行数：\(metrics.starts.count)       |       行：\(pos.line)    列：\(pos.column)    选中：\(selected.length)       |       \(metrics.lineEnding)       |       \(encodingLabel)       |       \(mode)"
     }
 }
 
