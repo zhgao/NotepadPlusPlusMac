@@ -200,25 +200,38 @@ final class LineRuler: NSRulerView {
     // While the background index catches up, edits below the first visible
     // line leave its offset and line number valid.
     private var anchor: (offset: Int, row: Int)?
-    private var fallback: TextMetrics?
-    func charactersChanged(at position: Int) {
+    private var pending: PendingRulerEdits?
+    private var fallback: RulerLineIndex?
+    func resetIndex() {
+        pending = nil
         fallback = nil
-        if let anchor, position <= anchor.offset { self.anchor = nil }
     }
-    private func index(for editor: NSTextView) -> TextMetrics {
+    func charactersChanged(in range: NSRange, delta: Int) {
+        if let previous = document?.metrics { pending = PendingRulerEdits(previous) }
+        if pending?.record(range, delta: delta) == false { pending = nil }
+        fallback = nil
+        if let anchor, range.location <= anchor.offset { self.anchor = nil }
+    }
+    private func index(for editor: NSTextView) -> RulerLineIndex {
         let length = editor.textStorage?.length
-        if let current = document?.metrics, current.length == length { fallback = nil; return current }
+        if let current = document?.metrics, current.length == length { return RulerLineIndex(current) }
         if let fallback, fallback.length == length { return fallback }
+        if let text = editor.textStorage?.mutableString, let local = pending?.index(in: text) {
+            fallback = local
+            return local
+        }
         let fresh = TextMetrics(editor.string)
-        fallback = fresh
-        return fresh
+        pending = PendingRulerEdits(fresh)
+        let index = RulerLineIndex(fresh)
+        fallback = index
+        return index
     }
     var bookmarkMenu: (() -> NSMenu?)?
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
         guard point.x >= 0 && point.x < 16, let line = line(at: point.y), let editor else { return nil }
-        let starts = index(for: editor).starts
-        guard starts.indices.contains(line) else { return nil }
+        let starts = index(for: editor)
+        guard (0..<starts.count).contains(line) else { return nil }
         editor.setSelectedRange(NSRange(location: starts[line], length: 0)); editor.window?.makeFirstResponder(editor)
         return bookmarkMenu?()
     }
@@ -237,12 +250,12 @@ final class LineRuler: NSRulerView {
         layout.ensureLayout(forBoundingRect: NSRect(x: 0, y: y, width: 1, height: 1), in: container)
         let extra = layout.extraLineFragmentRect
         let endsWithNewline = text.length > 0 && (text.character(at: text.length - 1) == 10 || text.character(at: text.length - 1) == 13)
-        if (text.length == 0 || endsWithNewline) && extra.height > 0 && y >= extra.minY && y < extra.maxY { return index(for: editor).starts.count - 1 }
+        if (text.length == 0 || endsWithNewline) && extra.height > 0 && y >= extra.minY && y < extra.maxY { return index(for: editor).count - 1 }
         guard layout.numberOfGlyphs > 0 else { return nil }
         let glyph = layout.glyphIndex(for: NSPoint(x: 0, y: y), in: container)
         let fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
         guard y >= fragment.minY && y < fragment.maxY else { return nil }
-        return index(for: editor).lineNumber(at: layout.characterIndexForGlyph(at: glyph)) - 1
+        return index(for: editor).row(at: layout.characterIndexForGlyph(at: glyph))
     }
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
@@ -266,7 +279,11 @@ final class LineRuler: NSRulerView {
         let visible = NSRect(x: 0, y: max(0, rect.minY - offset), width: max(1, editor.bounds.width), height: rect.height + font.pointSize)
         let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
         let first = glyphs.length > 0 ? layout.characterIndexForGlyph(at: glyphs.location) : text.length
-        let current = document?.metrics
+        var current = document?.metrics.map(RulerLineIndex.init) ?? fallback
+        if current == nil, let local = pending?.index(in: text) {
+            fallback = local
+            current = local
+        }
         var row: Int, position: Int
         if first == 0 {
             row = 0
@@ -275,9 +292,10 @@ final class LineRuler: NSRulerView {
             row = anchor.row
             position = anchor.offset
         } else {
-            let metrics = index(for: editor)
-            row = metrics.lineNumber(at: first) - 1
-            position = metrics.starts[row]
+            let metrics = current ?? index(for: editor)
+            current = metrics
+            row = metrics.row(at: first)
+            position = metrics[row]
         }
         if position <= first { anchor = (position, row) }
         while position <= text.length {
@@ -309,8 +327,8 @@ final class LineRuler: NSRulerView {
             if let current, current.length == text.length {
                 if let folding, folding.collapsed.contains(row), let block = folding.blocks[row] { row = block.last }
                 row += 1
-                guard current.starts.indices.contains(row) else { break }
-                position = current.starts[row]
+                guard row < current.count else { break }
+                position = current[row]
             } else {
                 position = NSMaxRange(text.lineRange(for: NSRange(location: position, length: 0)))
                 row += 1
@@ -1110,6 +1128,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     func updateRuler(editor: NSTextView, document: Document) {
         guard let ruler = editor.enclosingScrollView?.verticalRulerView else { return }
+        if document.metrics != nil { (ruler as? LineRuler)?.resetIndex() }
         let digits = String(document.metrics?.starts.count ?? 1).count
         let font = NSFont.monospacedSystemFont(ofSize: max(9, (editor.font?.pointSize ?? 13) - 2), weight: .regular)
         let width = (String(repeating: "9", count: digits) as NSString).size(withAttributes: [.font: font]).width + 38
@@ -1364,10 +1383,10 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular); editor.isVerticallyResizable = true; editor.isHorizontallyResizable = true; editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); editor.textContainer?.widthTracksTextView = false
         editor.layoutManager?.delegate = editor.folding
         editor.textStorage?.delegate = editor.folding
-        editor.folding.onCharactersChanged = { [weak editor, weak doc] position in
+        editor.folding.onCharactersChanged = { [weak editor, weak doc] range, delta in
+            (editor?.enclosingScrollView?.verticalRulerView as? LineRuler)?.charactersChanged(in: range, delta: delta)
             doc?.metrics = nil
             doc?.metricsGeneration += 1
-            (editor?.enclosingScrollView?.verticalRulerView as? LineRuler)?.charactersChanged(at: position)
         }
         editor.allowsUndo = true; editor.usesFindBar = true; editor.delegate = self; scroll.documentView = editor; editors.append(editor)
         applyIndentationStyle(to: editor)
