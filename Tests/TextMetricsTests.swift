@@ -14,6 +14,22 @@ import Foundation
         precondition(TextMetrics("a\r\nb").lineEnding == LineEnding.windows.rawValue)
         precondition(TextMetrics("a\rb").lineEnding == LineEnding.mac.rawValue)
         precondition(TextMetrics("a\nb").lineEnding == LineEnding.unix.rawValue)
+        let fragments = ["", "a", "é", "中", "😀", "👩🏽‍💻", "e\u{301}", "\r", "\n", "\r\n", "\r\r", "\n\r"]
+        for first in fragments {
+            for second in fragments {
+                for third in fragments {
+                    let value = first + second + third
+                    let source = value as NSString
+                    var expected = [0], i = 0
+                    while i < source.length {
+                        i = NSMaxRange(source.lineRange(for: NSRange(location: i, length: 0)))
+                        if [10, 13].contains(source.character(at: i - 1)) { expected.append(i) }
+                    }
+                    let result = TextMetrics(value)
+                    precondition(result.length == source.length && result.starts == expected)
+                }
+            }
+        }
         let long = String(repeating: "line\n", count: 100_000); let indexed = TextMetrics(long)
         precondition(indexed.starts.count == 100_001 && indexed.position(in: long as NSString, offset: (long as NSString).length).line == 100_001)
         print("Text metrics tests passed")

@@ -194,11 +194,27 @@ final class SQLTextView: NSTextView {
 final class LineRuler: NSRulerView {
     weak var editor: NSTextView?
     weak var document: Document?
+    // While the background index catches up, edits below the first visible
+    // line leave its offset and line number valid.
+    private var anchor: (offset: Int, row: Int)?
+    private var fallback: TextMetrics?
+    func charactersChanged(at position: Int) {
+        fallback = nil
+        if let anchor, position <= anchor.offset { self.anchor = nil }
+    }
+    private func index(for editor: NSTextView) -> TextMetrics {
+        let length = editor.textStorage?.length
+        if let current = document?.metrics, current.length == length { fallback = nil; return current }
+        if let fallback, fallback.length == length { return fallback }
+        let fresh = TextMetrics(editor.string)
+        fallback = fresh
+        return fresh
+    }
     var bookmarkMenu: (() -> NSMenu?)?
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
         guard point.x >= 0 && point.x < 16, let line = line(at: point.y), let editor else { return nil }
-        let starts = TextMetrics(editor.string).starts
+        let starts = index(for: editor).starts
         guard starts.indices.contains(line) else { return nil }
         editor.setSelectedRange(NSRange(location: starts[line], length: 0)); editor.window?.makeFirstResponder(editor)
         return bookmarkMenu?()
@@ -212,18 +228,18 @@ final class LineRuler: NSRulerView {
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func line(at rulerY: CGFloat) -> Int? {
         guard let editor, let layout = editor.layoutManager, let container = editor.textContainer else { return nil }
-        layout.ensureLayout(for: container)
         let y = rulerY - editor.textContainerOrigin.y + (scrollView?.contentView.bounds.origin.y ?? 0)
         guard y >= 0 else { return nil }
-        let text = editor.string as NSString
+        guard let text = editor.textStorage?.mutableString else { return nil }
+        layout.ensureLayout(forBoundingRect: NSRect(x: 0, y: y, width: 1, height: 1), in: container)
         let extra = layout.extraLineFragmentRect
         let endsWithNewline = text.length > 0 && (text.character(at: text.length - 1) == 10 || text.character(at: text.length - 1) == 13)
-        if (text.length == 0 || endsWithNewline) && extra.height > 0 && y >= extra.minY && y < extra.maxY { return TextMetrics(editor.string).starts.count - 1 }
+        if (text.length == 0 || endsWithNewline) && extra.height > 0 && y >= extra.minY && y < extra.maxY { return index(for: editor).starts.count - 1 }
         guard layout.numberOfGlyphs > 0 else { return nil }
         let glyph = layout.glyphIndex(for: NSPoint(x: 0, y: y), in: container)
         let fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
         guard y >= fragment.minY && y < fragment.maxY else { return nil }
-        return TextMetrics(editor.string).lineNumber(at: layout.characterIndexForGlyph(at: glyph)) - 1
+        return index(for: editor).lineNumber(at: layout.characterIndexForGlyph(at: glyph)) - 1
     }
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
@@ -238,33 +254,65 @@ final class LineRuler: NSRulerView {
     override func drawHashMarksAndLabels(in rect: NSRect) {
         NSColor.controlBackgroundColor.setFill(); rect.fill()
         guard let editor, let layout = editor.layoutManager, let container = editor.textContainer else { return }
-        let text = editor.string as NSString
-        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: max(9, (editor.font?.pointSize ?? 13) - 2), weight: .regular), .foregroundColor: NSColor.secondaryLabelColor]
-        var index = 0, line = 1
+        guard let text = editor.textStorage?.mutableString else { return }
+        let font = NSFont.monospacedSystemFont(ofSize: max(9, (editor.font?.pointSize ?? 13) - 2), weight: .regular)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.secondaryLabelColor]
         let offset = editor.textContainerOrigin.y - (scrollView?.contentView.bounds.origin.y ?? 0)
         let folding = (editor as? SQLTextView)?.folding
-        while index < text.length {
-            if folding?.lines.contains(line - 1) == true {
-                index = NSMaxRange(text.lineRange(for: NSRange(location: index, length: 0)))
-                line += 1
-                continue
+        let marks = document?.bookmarks.lines ?? []
+        let visible = NSRect(x: 0, y: max(0, rect.minY - offset), width: max(1, editor.bounds.width), height: rect.height + font.pointSize)
+        let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
+        let first = glyphs.length > 0 ? layout.characterIndexForGlyph(at: glyphs.location) : text.length
+        let current = document?.metrics
+        var row: Int, position: Int
+        if first == 0 {
+            row = 0
+            position = 0
+        } else if current == nil, let anchor, anchor.offset <= first, first - anchor.offset < 8192 {
+            row = anchor.row
+            position = anchor.offset
+        } else {
+            let metrics = index(for: editor)
+            row = metrics.lineNumber(at: first) - 1
+            position = metrics.starts[row]
+        }
+        if position <= first { anchor = (position, row) }
+        while position <= text.length {
+            let last = position == text.length
+            let fragment: NSRect
+            if last {
+                fragment = layout.extraLineFragmentRect
+                if fragment.height == 0 { break }
+            } else {
+                fragment = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: position), effectiveRange: nil)
             }
-            let glyph = layout.glyphIndexForCharacter(at: index)
-            let y = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + offset
+            let y = fragment.minY + offset
             if y > rect.maxY { break }
-            if y + 20 >= rect.minY, let folding, folding.blocks[line - 1] != nil {
-                let mark = folding.collapsed.contains(line - 1) ? "⊞" : "⊟"
-                (mark as NSString).draw(at: NSPoint(x: ruleThickness - 15, y: y), withAttributes: attrs)
+
+            if fragment.maxY + offset >= rect.minY && folding?.lines.contains(row) != true {
+                if let folding, folding.blocks[row] != nil {
+                    let mark = folding.collapsed.contains(row) ? "⊞" : "⊟"
+                    (mark as NSString).draw(at: NSPoint(x: ruleThickness - 15, y: y), withAttributes: attrs)
+                }
+                if marks.contains(row) {
+                    NSColor.systemBlue.setFill()
+                    NSBezierPath(ovalIn: NSRect(x: 3, y: y + 3, width: 7, height: 7)).fill()
+                }
+                let label = "\(row + 1)" as NSString
+                let size = label.size(withAttributes: attrs)
+                label.draw(at: NSPoint(x: ruleThickness - size.width - 19, y: y), withAttributes: attrs)
             }
-            if y + 20 >= rect.minY { if document?.bookmarks.lines.contains(line - 1) == true { NSColor.systemBlue.setFill(); NSBezierPath(ovalIn: NSRect(x: 3, y: y + 3, width: 7, height: 7)).fill() }; let label = "\(line)" as NSString; let size = label.size(withAttributes: attrs); label.draw(at: NSPoint(x: ruleThickness - size.width - 19, y: y), withAttributes: attrs) }
-            let range = text.lineRange(for: NSRange(location: index, length: 0)); index = NSMaxRange(range); line += 1
+            if last { break }
+            if let current, current.length == text.length {
+                if let folding, folding.collapsed.contains(row), let block = folding.blocks[row] { row = block.last }
+                row += 1
+                guard current.starts.indices.contains(row) else { break }
+                position = current.starts[row]
+            } else {
+                position = NSMaxRange(text.lineRange(for: NSRange(location: position, length: 0)))
+                row += 1
+            }
         }
-        if text.length == 0 || text.character(at: text.length - 1) == 10 || text.character(at: text.length - 1) == 13 {
-            let y = layout.extraLineFragmentRect.minY + offset
-            if document?.bookmarks.lines.contains(line - 1) == true { NSColor.systemBlue.setFill(); NSBezierPath(ovalIn: NSRect(x: 3, y: y + 3, width: 7, height: 7)).fill() }
-            ("\(line)" as NSString).draw(at: NSPoint(x: ruleThickness - 27, y: y), withAttributes: attrs)
-        }
-        _ = container
         NSColor.separatorColor.setFill(); NSRect(x: ruleThickness - 1, y: rect.minY, width: 1, height: rect.height).fill()
     }
 }
@@ -1051,8 +1099,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard let ruler = editor.enclosingScrollView?.verticalRulerView else { return }
         let digits = String(document.metrics?.starts.count ?? 1).count
         let font = NSFont.monospacedSystemFont(ofSize: max(9, (editor.font?.pointSize ?? 13) - 2), weight: .regular)
-        let width = (String(repeating: "9", count: digits) as NSString).size(withAttributes: [.font: font]).width + 22
-        ruler.ruleThickness = max(48, ceil(width)); ruler.needsDisplay = true
+        let width = (String(repeating: "9", count: digits) as NSString).size(withAttributes: [.font: font]).width + 38
+        ruler.ruleThickness = max(64, ceil(width)); ruler.needsDisplay = true
     }
     @objc func zoomIn(_ sender: Any?) { setEditorFontSize(editorFontSize + 1) }
     @objc func zoomOut(_ sender: Any?) { setEditorFontSize(editorFontSize - 1) }
@@ -1281,6 +1329,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 self.clearSQLHighlight(editor)
             } else {
                 self.scheduleSyntax(editor: editor, document: doc)
+                if doc.metrics == nil { self.scheduleMetrics(editor: editor, document: doc) }
                 self.updateStatus()
             }
         }
@@ -1302,6 +1351,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular); editor.isVerticallyResizable = true; editor.isHorizontallyResizable = true; editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); editor.textContainer?.widthTracksTextView = false
         editor.layoutManager?.delegate = editor.folding
         editor.textStorage?.delegate = editor.folding
+        editor.folding.onCharactersChanged = { [weak editor, weak doc] position in
+            doc?.metrics = nil
+            doc?.metricsGeneration += 1
+            (editor?.enclosingScrollView?.verticalRulerView as? LineRuler)?.charactersChanged(at: position)
+        }
         editor.allowsUndo = true; editor.usesFindBar = true; editor.delegate = self; scroll.documentView = editor; editors.append(editor)
         applyIndentationStyle(to: editor)
         editor.layoutManager?.showsInvisibleCharacters = showsWhitespace

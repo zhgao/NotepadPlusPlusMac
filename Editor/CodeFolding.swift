@@ -87,12 +87,15 @@ struct FoldBlock {
 final class FoldLayout: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate {
     var language: SyntaxLanguage = .plain
     var needsRelayout = false
+    var onCharactersChanged: ((Int) -> Void)?
 
     // AppKit reports the new range, including edits from undo and redo. Remap
     // before the layout manager generates glyphs for the changed storage.
     func textStorage(_ storage: NSTextStorage, didProcessEditing mask: NSTextStorageEditActions,
                      range edited: NSRange, changeInLength delta: Int) {
-        guard mask.contains(.editedCharacters), !blocks.isEmpty else { return }
+        guard mask.contains(.editedCharacters) else { return }
+        onCharactersChanged?(edited.location)
+        guard !blocks.isEmpty else { return }
         guard !collapsed.isEmpty else { blocks.removeAll(); return }
         let oldEnd = NSMaxRange(edited) - delta
         var mapped = [Int: FoldBlock]()

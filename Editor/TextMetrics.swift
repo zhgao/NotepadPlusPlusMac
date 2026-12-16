@@ -6,15 +6,29 @@ struct TextMetrics {
     let length: Int
     let lineEnding: String
     init(_ text: String) {
-        let units = Array(text.utf16); length = units.count
-        var offsets = [0], crlf = 0, lf = 0, cr = 0, i = 0
-        while i < units.count {
-            if units[i] == 13 {
-                if i + 1 < units.count && units[i + 1] == 10 { crlf += 1; i += 2 } else { cr += 1; i += 1 }
-                offsets.append(i)
-            } else if units[i] == 10 { lf += 1; i += 1; offsets.append(i) }
-            else { i += 1 }
+        // Count AppKit UTF-16 offsets directly from the leading UTF-8 bytes.
+        // A four-byte scalar occupies a surrogate pair. No full UTF-16 copy.
+        var offsets = [0], crlf = 0, lf = 0, cr = 0, offset = 0
+        var pendingCR = false
+        for byte in text.utf8 {
+            if pendingCR {
+                pendingCR = false
+                if byte == 10 {
+                    offset += 1
+                    crlf += 1
+                    offsets.append(offset)
+                    continue
+                }
+                cr += 1
+                offsets.append(offset)
+            }
+            if byte >= 0x80 && byte < 0xC0 { continue }
+            offset += byte >= 0xF0 ? 2 : 1
+            if byte == 13 { pendingCR = true }
+            else if byte == 10 { lf += 1; offsets.append(offset) }
         }
+        if pendingCR { cr += 1; offsets.append(offset) }
+        length = offset
         starts = offsets
         if [crlf, lf, cr].filter({ $0 > 0 }).count > 1 { lineEnding = "混合换行" }
         else if crlf > 0 { lineEnding = LineEnding.windows.rawValue }
