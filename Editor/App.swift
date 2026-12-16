@@ -11,6 +11,9 @@ final class SQLTextView: NSTextView {
     private let documentUndoManager = UndoManager()
     override var undoManager: UndoManager? { documentUndoManager }
     let folding = FoldLayout()
+    // Avoid touching temporary attributes across the entire buffer when none were applied.
+    var hasSyntaxColors = false
+    var hasSQLColors = false
     var multipleSelections: [MultiSelection.Selection]?
     var updatingMultipleSelections = false
     var composition: Composition?
@@ -960,7 +963,10 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             view.folding.language = language
         }
         guard let layout = editor.layoutManager else { return }
-        layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: length))
+        if (editor as? SQLTextView)?.hasSyntaxColors != false {
+            layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: length))
+            (editor as? SQLTextView)?.hasSyntaxColors = false
+        }
         guard language != .plain, length <= 500_000 else { return }
         document.syntaxWorker.submit(after: 0.15) { [weak editor, weak document] in
             let tokens = SyntaxHighlighter.tokens(in: text, language: language)
@@ -968,6 +974,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             DispatchQueue.main.async { [weak editor, weak document] in
                 guard let editor, let document, document.syntaxGeneration == generation, editor.string.utf16.elementsEqual(text.utf16), let layout = editor.layoutManager else { return }
                 (editor as? SQLTextView)?.installFolds(blocks)
+                (editor as? SQLTextView)?.hasSyntaxColors = !tokens.isEmpty
                 for token in tokens {
                     let color: NSColor
                     switch token.kind { case .keyword: color = .systemBlue; case .string: color = .systemRed; case .number: color = .systemPurple; case .comment: color = .systemGreen }
@@ -981,6 +988,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         sqlCancellation = nil
         sqlWorker.invalidate()
         guard let layout = editor.layoutManager, let storage = editor.textStorage else { return }
+        guard (editor as? SQLTextView)?.hasSQLColors != false else { return }
+        (editor as? SQLTextView)?.hasSQLColors = false
         layout.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: storage.length))
     }
     func highlightSQL(_ editor: NSTextView, allowValue: Bool) {
@@ -1009,6 +1018,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
               let layout = editor.layoutManager, let length = editor.textStorage?.length,
               NSMaxRange(match.column) <= length, let last = match.values.last, NSMaxRange(last) <= length else { return }
         if offset == 0 {
+            (editor as? SQLTextView)?.hasSQLColors = true
             layout.addTemporaryAttribute(.backgroundColor, value: NSColor.systemBlue.withAlphaComponent(0.35), forCharacterRange: match.column)
         }
         let end = min(offset + 128, match.values.count)
