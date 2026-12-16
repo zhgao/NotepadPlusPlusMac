@@ -140,8 +140,8 @@
 
 | 编号 | 状态 | 需要补齐的内容 | 建议 |
 | --- | --- | --- | --- |
-| J01 | 待完善 | 已补嵌套注释、临时表、Oracle 引号及多种 INSERT 修饰符，跳过列值数不符的行。已支持 SQL Server OUTPUT、OUTPUT INTO、两段输出和 WITH 表提示，跳过输出目标列。INSERT TOP、可省略 INTO 的写法仍待支持 | 优先 |
-| J02 | 待验证 | 优化构建下重复中文双行 INSERT 共 1,989,954 个 UTF-16 单元，首尾各测 5 次，关联范围正确，解析中位耗时 4.0 / 6.8 ms。已测 12 万行值的双向定位与解析取消，以及 4096 行值的连续 200 次选区变化、切换标签和编辑中断。端到端交互延迟及峰值内存仍待测 | 优先 |
+| J01 | 待完善 | 已补嵌套注释、临时表、Oracle 引号及多种 INSERT 修饰符，跳过列值数不符的行。已支持 SQL Server OUTPUT、OUTPUT INTO、两段输出和 WITH 表提示，跳过输出目标列。文首和分号后支持 INSERT TOP、PERCENT 和省略 INTO。GO 批次分隔及 CTE 后的 TOP 仍待支持 | 优先 |
+| J02 | 待验证 | 优化构建下重复中文双行 INSERT 共 1,989,954 个 UTF-16 单元，首尾各测 5 次，关联范围正确，解析中位耗时 4.0 / 6.8 ms。已测 12 万行值的双向定位与解析取消，以及 4096 行值的连续 200 次选区变化、切换标签和编辑中断。TOP 与双 OUTPUT 组合的 12 万组值正向与末值反查中位耗时为 23.9 / 23.7 ms（Tests/SQLInsertBenchmark.swift）。端到端交互延迟及峰值内存仍待测 | 优先 |
 | J03 | 待验证 | 已移植[原插件 19707da 的 SQL 场景](https://github.com/zhgao/npp-sql-column-highlighter/blob/19707da2780376b7876e54859ac4eee4c002436f/tests/test_highlighter.cpp#L175-L251)，含中文多行真机样例。Windows DLL 与 Mac 鼠标交互仍待跨平台实测 | 优先 |
 
 ## 选择与验收方式

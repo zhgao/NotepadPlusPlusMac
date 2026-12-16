@@ -90,7 +90,17 @@ OUTPUT INSERTED.id
 VALUES (1, N'甲'), (2, N'乙');
 ```
 
-解析器会跳过输出表达式里的函数参数、字符串和注释。没有显式插入列名、用 `SELECT`、`EXEC` 或 `DEFAULT VALUES` 提供数据时不建立列值关联。当前仍要求 `INTO`，未支持 `INSERT TOP`。本机优化构建上，含两段输出及 12 万组值的一条语句共 1,560,135 个 UTF-16 单元。正向查找和末值反查各测五次，解析中位耗时分别为 25.2 和 24.4 毫秒，不含界面绘制。
+解析器会跳过输出表达式里的函数参数、字符串和注释。没有显式插入列名、用 `SELECT`、`EXEC` 或 `DEFAULT VALUES` 提供数据时不建立列值关联。
+
+在文首或分号后的 [SQL Server INSERT](https://learn.microsoft.com/en-us/sql/t-sql/statements/insert-transact-sql?view=sql-server-ver17) 语句中，可省略 `INTO`，也可使用 `TOP (表达式)` 和 `PERCENT`。例如单击下面的 `label` 会高亮两个中文值。高亮反映文本中列和值的位置关系，不预测数据库实际插入哪些行。带 CTE 的语句仍需显式写出 `INSERT INTO`，尚未把独占一行的 `GO` 识别为批次分隔符。
+
+```sql
+INSERT TOP (@limit) PERCENT #items (id, label)
+OUTPUT INSERTED.id INTO @log (auditID)
+VALUES (1, N'甲'), (2, N'乙');
+```
+
+本机优化构建上，含两段输出及 12 万组值的一条语句共 1,560,135 个 UTF-16 单元。正向查找和末值反查各测五次，解析中位耗时分别为 25.2 和 24.4 毫秒，不含界面绘制。
 
 SQL 关联高亮在选区稳定约 80 毫秒后开始后台解析。移动光标、编辑、切换标签或关闭关联高亮时，旧任务会收到取消信号。长语句按每批最多 128 个值分批绘制，后续批次会重新核对当前标签、选区和任务。文档超过 200 万个 UTF-16 单元时暂停关联高亮。
 

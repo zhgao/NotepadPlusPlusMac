@@ -39,6 +39,26 @@ enum SQLLexer {
             var start = end
             while start > 0 && end - start < 7 && ((65...90).contains(mask[start - 1]) || (97...122).contains(mask[start - 1])) { start -= 1 }
             let previous = String(decoding: mask[start..<end], as: UTF16.self).uppercased()
+            if previous == "INSERT" { return false }
+            // A temporary table can directly follow INSERT TOP (...) [PERCENT].
+            // Only inspect this prefix for a hash following a closing parenthesis.
+            var cursor = previous == "PERCENT" ? start : end
+            while cursor > 0 && isWhitespace(mask[cursor - 1]) { cursor -= 1 }
+            if cursor > 0 && mask[cursor - 1] == 41 {
+                var depth = 0
+                repeat {
+                    cursor -= 1
+                    if mask[cursor] == 41 { depth += 1 }
+                    if mask[cursor] == 40 { depth -= 1 }
+                } while cursor > 0 && depth > 0
+                func precedingWord() -> String {
+                    while cursor > 0 && isWhitespace(mask[cursor - 1]) { cursor -= 1 }
+                    let end = cursor
+                    while cursor > 0 && end - cursor < 7 && ((65...90).contains(mask[cursor - 1]) || (97...122).contains(mask[cursor - 1])) { cursor -= 1 }
+                    return String(decoding: mask[cursor..<end], as: UTF16.self).uppercased()
+                }
+                if depth == 0 && precedingWord() == "TOP" && precedingWord() == "INSERT" { return false }
+            }
             return !["INTO", "FROM", "JOIN", "TABLE", "UPDATE"].contains(previous)
         }
         while i < n {

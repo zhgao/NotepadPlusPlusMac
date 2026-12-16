@@ -66,7 +66,7 @@ import AppKit
         }
         precondition(highlighted("name") && highlighted("李四"))
         precondition(!highlighted("note") && !highlighted("张三") && !highlighted("id"))
-        let output = "INSERT INTO #t (id, label) OUTPUT INSERTED.label INTO @log (auditName) VALUES (1, N'甲'), (2, N'乙');" as NSString
+        let output = "INSERT TOP (COALESCE(@limit, 2)) PERCENT #t (id, label) OUTPUT INSERTED.label INTO @log (auditName) VALUES (1, N'甲'), (2, N'乙');" as NSString
         editor.string = output as String
         func painted(_ token: String) -> Bool {
             editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: output.range(of: token).location, effectiveRange: nil) != nil
@@ -82,7 +82,7 @@ import AppKit
         }
         select("label")
         waitForColor("乙")
-        precondition(painted("甲") && painted("label") && !painted("auditName") && !painted("INSERTED"))
+        precondition(painted("甲") && painted("label") && !painted("auditName") && !painted("INSERTED") && !painted("@limit"))
         select("乙", reverse: true)
         waitForColor("label")
         precondition(!painted("甲") && painted("乙") && !painted("auditName"))

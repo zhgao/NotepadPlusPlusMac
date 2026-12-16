@@ -15,6 +15,8 @@ import Foundation
         check(.sql, "SELECT \(dollar), \(oracle) \(nested) FROM t", ["SELECT", dollar, oracle, nested, "FROM"])
         check(.sql, "INSERT INTO #temp ([from]],x], n) VALUES ('甲', 12); # SELECT",
               ["INSERT", "INTO", "[from]],x]", "VALUES", "'甲'", "12", "# SELECT"])
+        check(.sql, "INSERT TOP ((10)) PERCENT #t (n) VALUES (3); SELECT f(1) #comment",
+              ["INSERT", "TOP", "10", "PERCENT", "VALUES", "3", "SELECT", "1", "#comment"])
         check(.sql, "SELECT a #>> '{x}' FROM #t WHERE id = 2", ["SELECT", "'{x}'", "FROM", "WHERE", "2"])
         check(.sql, "SELECT $tag$unfinished -- END", ["SELECT", "$tag$unfinished -- END"])
         check(.swift, "\(nested) let s = 7", [nested, "let", "7"])
