@@ -242,9 +242,21 @@ final class LineRuler: NSRulerView {
         clientView = editor
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    private var viewportY: CGFloat { scrollView?.contentView.bounds.origin.y ?? 0 }
+
     func line(at rulerY: CGFloat) -> Int? {
+        // Resolving an estimated glyph position can move the clip view in the
+        // middle of a hit test. Never toggle a bookmark at the old coordinate.
+        for _ in 0..<3 {
+            let origin = viewportY
+            let row = hitRow(at: rulerY, origin: origin)
+            if origin == viewportY { return row }
+        }
+        return nil
+    }
+    private func hitRow(at rulerY: CGFloat, origin: CGFloat) -> Int? {
         guard let editor, let layout = editor.layoutManager, let container = editor.textContainer else { return nil }
-        let y = rulerY - editor.textContainerOrigin.y + (scrollView?.contentView.bounds.origin.y ?? 0)
+        let y = rulerY - editor.textContainerOrigin.y + origin
         guard y >= 0 else { return nil }
         guard let text = editor.textStorage?.mutableString else { return nil }
         layout.ensureLayout(forBoundingRect: NSRect(x: 0, y: y, width: 1, height: 1), in: container)
@@ -273,12 +285,19 @@ final class LineRuler: NSRulerView {
         guard let text = editor.textStorage?.mutableString else { return }
         let font = NSFont.monospacedSystemFont(ofSize: max(9, (editor.font?.pointSize ?? 13) - 2), weight: .regular)
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.secondaryLabelColor]
-        let offset = editor.textContainerOrigin.y - (scrollView?.contentView.bounds.origin.y ?? 0)
+        var offset = editor.textContainerOrigin.y - viewportY
         let folding = (editor as? SQLTextView)?.folding
         let marks = document?.bookmarks.lines ?? []
-        let visible = NSRect(x: 0, y: max(0, rect.minY - offset), width: max(1, editor.bounds.width), height: rect.height + font.pointSize)
-        let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
-        let first = glyphs.length > 0 ? layout.characterIndexForGlyph(at: glyphs.location) : text.length
+        var first = 0
+        for attempt in 0..<3 {
+            let visible = NSRect(x: 0, y: max(0, rect.minY - offset), width: max(1, editor.bounds.width), height: rect.height + font.pointSize)
+            let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
+            first = glyphs.length > 0 ? layout.characterIndexForGlyph(at: glyphs.location) : text.length
+            let adjusted = editor.textContainerOrigin.y - viewportY
+            if adjusted == offset { break }
+            if attempt == 2 { needsDisplay = true; return }
+            offset = adjusted
+        }
         var current = document?.metrics.map(RulerLineIndex.init) ?? fallback
         if current == nil, let local = pending?.index(in: text) {
             fallback = local
@@ -971,21 +990,30 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         applyIndentationStyle(to: editors[current])
         scheduleSyntax(editor: editors[current], document: documents[current]); updateStatus()
     }
+    private static let syntaxLimit = 500_000
+    // Wrapped lines and collapsed blocks require consistent geometry above the viewport.
+    // For large unwrapped documents AppKit can lay out distant runs independently.
+    private func updateLayoutMode(_ editor: NSTextView) {
+        guard let layout = editor.layoutManager, let storage = editor.textStorage else { return }
+        let sparse = !wrapsLines && storage.length > Self.syntaxLimit
+        if layout.allowsNonContiguousLayout != sparse { layout.allowsNonContiguousLayout = sparse }
+    }
     func scheduleSyntax(editor: NSTextView, document: Document) {
         document.syntaxGeneration += 1
         document.syntaxWorker.invalidate()
         let generation = document.syntaxGeneration, text = editor.string, language = document.language
         let length = (text as NSString).length
-        if let view = editor as? SQLTextView, view.folding.language != language || length > 500_000 {
+        if let view = editor as? SQLTextView, view.folding.language != language || length > Self.syntaxLimit {
             view.installFolds([])
             view.folding.language = language
         }
+        updateLayoutMode(editor)
         guard let layout = editor.layoutManager else { return }
         if (editor as? SQLTextView)?.hasSyntaxColors != false {
             layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: length))
             (editor as? SQLTextView)?.hasSyntaxColors = false
         }
-        guard language != .plain, length <= 500_000 else { return }
+        guard language != .plain, length <= Self.syntaxLimit else { return }
         document.syntaxWorker.submit(after: 0.15) { [weak editor, weak document] in
             let tokens = SyntaxHighlighter.tokens(in: text, language: language)
             let blocks = FoldBlock.parse(text, language: language, tokens: tokens)
@@ -1055,6 +1083,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func highlightAtCaret(_ sender: Any?) { guard !editors.isEmpty else { return }; highlightSQL(editors[current], allowValue: true) }
     func applyWrap(to editor: NSTextView) {
         guard let scroll = editor.enclosingScrollView, let container = editor.textContainer else { return }
+        updateLayoutMode(editor)
         editor.isHorizontallyResizable = !wrapsLines
         scroll.hasHorizontalScroller = !wrapsLines
         container.widthTracksTextView = wrapsLines

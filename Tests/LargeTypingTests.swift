@@ -27,7 +27,7 @@ import AppKit
         // Grow beyond the syntax limit while preserving the colored prefix.
         let rows = String(repeating: "SELECT '中文🙂', 123 FROM t;\r\n", count: 80000)
         editor.insertText(rows, replacementRange: NSRange(location: 9, length: 0))
-        precondition(!colored())
+        precondition(!colored() && layout.allowsNonContiguousLayout)
         editor.setSelectedRange(NSRange(location: 4, length: 0))
         for _ in 0..<30 { editor.insertText("a", replacementRange: editor.selectedRange()) }
         precondition(editor.selectedRange() == NSRange(location: 34, length: 0))
@@ -36,6 +36,7 @@ import AppKit
         precondition(!colored() && app.status.stringValue.contains("列：35"))
         editor.insertText("SELECT 1;", replacementRange: NSRange(location: 0, length: editor.textStorage!.length))
         waitFor { colored() && doc.metrics?.length == 9 }
+        precondition(!layout.allowsNonContiguousLayout)
         doc.language = .plain
         app.scheduleSyntax(editor: editor, document: doc)
         precondition(!colored())

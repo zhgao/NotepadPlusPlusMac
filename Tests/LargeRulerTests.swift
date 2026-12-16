@@ -12,6 +12,8 @@ import AppKit
         let layout = view.layoutManager!, container = view.textContainer!
         let text = String(repeating: "SELECT '示例😀', 12345;\r\n", count: 60_000)
         view.string = text
+        app.scheduleSyntax(editor: view, document: doc)
+        precondition(layout.allowsNonContiguousLayout)
         let metrics = TextMetrics(text)
         doc.metrics = metrics
         app.updateRuler(editor: view, document: doc)
