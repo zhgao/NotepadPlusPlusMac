@@ -1115,9 +1115,15 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editorFontSize = min(40, max(8, size))
         viewPreferences.set(Double(editorFontSize), forKey: "editorFontSize")
         for (index, editor) in editors.enumerated() {
+            let view = editor as? SQLTextView
+            let before = view?.captureViewport()
+            let y = editor.enclosingScrollView?.contentView.bounds.minY
             editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular)
             applyIndentationStyle(to: editor)
             if documents.indices.contains(index) { updateRuler(editor: editor, document: documents[index]) }
+            if let before, view?.composition == nil {
+                view?.scrollToSnapshot(before, legacyY: y.map { Double($0) })
+            }
         }
     }
     func resolvedIndentation(for editor: NSTextView) -> IndentationSettings {
@@ -1788,8 +1794,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             state.readOnly = saved.readOnly
             state.scrollY = saved.scrollY
             state.viewport = saved.viewport
-            restoreEditorState(state, at: i, matchingText: true)
             scheduleSyntax(editor: editor, document: doc); scheduleMetrics(editor: editor, document: doc)
+            restoreEditorState(state, at: i, matchingText: true)
         }
         refresh(); scheduleRecovery(); return unassociated
     }
