@@ -28,6 +28,9 @@ struct FoldBlock {
             return (units[i] | 32) == 103 && (units[i+1] | 32) == 111 ? i : nil
         }) : []
         var sqlBlocks: [(kind: String, line: Int)] = []
+        // IF and WHILE also occur without a matching END (e.g. T-SQL).
+        // Wait for a body delimiter at the same depth as the condition.
+        var condition: (kind: String, line: Int, depth: Int)?
         var suffix = -1
         func nextWord(_ offset: Int) -> (start: Int, word: String) {
             var i = offset
@@ -58,6 +61,7 @@ struct FoldBlock {
             while i < end {
                 let c = units[i]
                 switch c {
+                case 59 where language == .sql: condition = nil
                 case 123: stack.append((125, line))
                 case 91: stack.append((93, line))
                 case 40: stack.append((41, line))
@@ -68,6 +72,7 @@ struct FoldBlock {
                         let a = i
                         while i < end && isWord(units[i]) { i += 1 }
                         if batches.contains(a) {
+                            condition = nil
                             sqlBlocks.removeAll()
                             stack.removeAll()
                             continue
@@ -75,12 +80,31 @@ struct FoldBlock {
                         guard a != suffix, a == 0 || ![35,36,64].contains(units[a-1]) else { continue }
                         let word = String(decoding: units[a..<i], as: UTF16.self).uppercased()
                         switch word {
+                        case "IF", "WHILE":
+                            if stack.isEmpty && condition == nil {
+                                condition = (word, line, sqlBlocks.count)
+                            }
+                        case "THEN", "DO", "LOOP":
+                            if let header = condition, stack.isEmpty, header.depth == sqlBlocks.count,
+                               header.kind == "IF" ? word == "THEN" : word != "THEN" {
+                                sqlBlocks.append((word == "LOOP" ? "LOOP" : header.kind, header.line))
+                                condition = nil
+                            } else if word == "LOOP" {
+                                sqlBlocks.append((word, line))
+                            }
+                        case "REPEAT":
+                            let next = nextWord(i).start
+                            // REPEAT(text, count) is a scalar function.
+                            if stack.isEmpty && next < units.count && units[next] != 40 {
+                                sqlBlocks.append((word, line))
+                            }
                         case "BEGIN":
+                            condition = nil
                             let next = nextWord(i)
                             if ["TRAN", "TRANSACTION", "DISTRIBUTED", "WORK", "DEFERRED", "IMMEDIATE", "EXCLUSIVE", "DIALOG", "CONVERSATION"].contains(next.word) { continue }
                             if next.start < units.count && units[next.start] == 59 { continue } // BEGIN;
                             sqlBlocks.append((["TRY", "CATCH"].contains(next.word) ? next.word : word, line))
-                        case "CASE", "LOOP":
+                        case "CASE":
                             sqlBlocks.append((word, line))
                         case "END":
                             // Consume qualified endings even across comments and newlines.
@@ -93,6 +117,7 @@ struct FoldBlock {
                             else { continue }
                             record(top.line, qualified ? metrics.lineNumber(at: next.start) - 1 : line)
                             sqlBlocks.removeLast()
+                            if let header = condition, header.depth > sqlBlocks.count { condition = nil }
                         default: break
                         }
                         continue

@@ -27,9 +27,9 @@ import AppKit
         SELECT 42;
         """.replacingOccurrences(of: "\n", with: "\r\n")
         let foldedSQL = blocks(sql, .sql)
-        precondition(foldedSQL.map(\.line) == [0, 3, 4])
-        precondition(foldedSQL.map(\.last) == [10, 7, 6])
-        precondition(foldedSQL.map(\.level) == [1, 2, 3])
+        precondition(foldedSQL.map(\.line) == [0, 2, 3, 4])
+        precondition(foldedSQL.map(\.last) == [10, 8, 7, 6])
+        precondition(foldedSQL.map(\.level) == [1, 2, 3, 4])
         precondition(blocks("begin try\nselect 1\nend try\nbegin catch\nthrow;\nend catch", .sql).map(\.last) == [2, 5])
         precondition(blocks("BEGIN\nCASE x\nWHEN 1 THEN 2\nEND\nCASE;\nEND;", .sql).map(\.last) == [5, 4])
         precondition(blocks("BEGIN\nSELECT (\nGO 2 -- batch\n)\nEND;", .sql).isEmpty)
@@ -37,6 +37,33 @@ import AppKit
         for tx in [";", "TRAN t", "WORK", "IMMEDIATE", "DISTRIBUTED TRANSACTION"] {
             precondition(blocks("BEGIN \(tx)\nSELECT 1;\nEND;", .sql).isEmpty)
         }
+        let routines = """
+        BEGIN
+          WHILE IF(active, 1, 0) > 0
+          DO
+            REPEAT
+              IF (CASE WHEN x THEN 1 ELSE 0 END) = 1
+              THEN
+                SELECT IF(x, REPEAT('END IF', 3), '中文');
+              ELSEIF y THEN
+                IF z THEN
+                  SELECT 2;
+                END IF;
+              END /* note */ IF;
+            UNTIL done END REPEAT;
+          END WHILE;
+        END;
+        SELECT 3;
+        """
+        let nested = blocks(routines, .sql)
+        precondition(nested.map(\.line) == [0, 1, 3, 4, 8])
+        precondition(nested.map(\.last) == [14, 13, 12, 11, 10])
+        precondition(nested.map(\.level) == [1, 2, 3, 4, 5])
+        precondition(blocks("WHILE x\nLOOP\n  NULL;\nEND LOOP;", .sql).map(\.line) == [0])
+        precondition(blocks("BEGIN\nIF @x > 0\nBEGIN\nSELECT 1;\nEND;\nEND;", .sql).map(\.last) == [5, 4])
+        precondition(blocks("BEGIN\nSELECT IF(a, b, c), REPEAT /* fn */ ('a', 2);\nEND;", .sql).map(\.last) == [2])
+        precondition(blocks("IF x\nGO\nTHEN\nSELECT 1;\nEND IF;", .sql).isEmpty)
+        precondition(blocks("IF x THEN\nSELECT 1;\nEND WHILE;", .sql).isEmpty)
         _ = NSApplication.shared
         let app = App()
         app.window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 320), styleMask: [.titled], backing: .buffered, defer: false)
@@ -165,7 +192,7 @@ import AppKit
         settle()
         view.setSelectedRange(NSRange(location: 0, length: 0))
         execute(10)
-        precondition(view.folding.collapsed == [0, 3, 4])
+        precondition(view.folding.collapsed == [0, 2, 3, 4])
         precondition(view.folding.hidden.contains((sql as NSString).range(of: "COMMIT").location))
         precondition(!view.folding.hidden.contains((sql as NSString).range(of: "SELECT 42").location))
         precondition(view.string == sql)

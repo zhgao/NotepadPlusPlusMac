@@ -55,7 +55,7 @@ UTF-8 BOM 和 UTF-16 的字节序会在保存时保留；文件在外部被修�
 
 SQL 着色与列值关联共享字符串、带引号的标识符和注释识别规则，支持 PostgreSQL 美元引号、Oracle 替代引号、SQL Server 临时表和嵌套块注释。Swift 支持嵌套注释、带井号的单行及多行原始字符串。C++ 支持自定义分隔符的原始字符串。括号匹配和折叠会忽略这些字符串与注释内部的括号。SQL 方言按上下文推断，井号注释和临时表可能存在歧义。字符串内的插值表达式尚未单独着色。
 
-SQL 折叠支持嵌套的 BEGIN / END、CASE / END 或 END CASE、LOOP / END LOOP，以及 SQL Server 的 TRY 和 CATCH 块。独立的 GO 批次分隔符会清空未闭合的结构。BEGIN TRANSACTION 等显式事务开头不作为过程块。END IF、END WHILE 和 END REPEAT 不会提前结束外层块，这三种控制结构暂不单独折叠。
+SQL 折叠支持嵌套的 BEGIN / END、CASE / END 或 END CASE、LOOP / END LOOP，以及 SQL Server 的 TRY 和 CATCH 块。独立的 GO 批次分隔符会清空未闭合的结构。BEGIN TRANSACTION 等显式事务开头不作为过程块。支持 IF … THEN … END IF、WHILE … DO … END WHILE、WHILE … LOOP … END LOOP 和 REPEAT … UNTIL … END REPEAT。多行条件从 IF 或 WHILE 所在行折叠。普通 IF() 和 REPEAT() 函数调用不创建控制块。T-SQL 中使用 BEGIN / END 包围的条件或循环体从 BEGIN 行折叠。
 
 代码折叠命令对照 [Windows 版菜单定义](https://github.com/notepad-plus-plus/notepad-plus-plus/blob/master/PowerEditor/src/menuCmdID.h)。在行号右侧点击 ⊟ 或 ⊞，也可从“视图”菜单操作。⌥⌘[ 和 ⌥⌘] 分别折叠和展开当前块，加 Shift 操作全部。⌥⌘1 至 ⌥⌘8 折叠指定层级，加 Shift 展开该层。展开外层保留内层折叠状态，定位到隐藏文字时自动展开相关层级。
 
