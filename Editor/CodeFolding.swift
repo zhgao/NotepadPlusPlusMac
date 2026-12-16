@@ -169,6 +169,7 @@ extension SQLTextView {
         guard let manager = layoutManager, let storage = textStorage else { return }
         folding.needsRelayout = false
         folding.updateHidden(lines)
+        onViewportChange?()
         for line in lines where !folding.lines.contains(line) {
             guard let block = folding.blocks[line] else { continue }
             if block.hidden.contains(selectedRange().location) || NSIntersectionRange(selectedRange(), NSRange(block.hidden)).length > 0 {

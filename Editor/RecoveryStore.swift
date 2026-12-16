@@ -16,6 +16,7 @@ struct RecoveryDocument: Codable, Equatable {
     var bookmarks: [Int]?
     var readOnly: Bool?
     var scrollY: Double?
+    var viewport: SavedViewport?
     init(originalPath: String?, text: String, originalTargetPath: String? = nil, originalBytes: Data? = nil, format: String? = nil, language: String? = nil, cursor: Int? = nil) {
         self.originalPath = originalPath; self.text = text; self.originalTargetPath = originalTargetPath; self.originalBytes = originalBytes; self.format = format; self.language = language; self.cursor = cursor
     }

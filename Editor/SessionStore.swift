@@ -11,6 +11,7 @@ struct SavedSession: Codable, Equatable {
         var selectionLength: Int?
         var selections: SavedSelections?
         var scrollY: Double?
+        var viewport: SavedViewport?
         let bookmarks: [Int]?
         let bookmarkFingerprint: String?
         init(path: String, cursor: Int, language: String, bookmarks: [Int]? = nil, bookmarkFingerprint: String? = nil) {

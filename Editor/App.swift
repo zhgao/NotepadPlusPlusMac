@@ -11,6 +11,8 @@ final class SQLTextView: NSTextView {
     private let documentUndoManager = UndoManager()
     override var undoManager: UndoManager? { documentUndoManager }
     let folding = FoldLayout()
+    var pendingViewport: (state: SavedViewport, legacyY: Double?, language: SyntaxLanguage, selection: NSRange, follow: Bool)?
+    var onViewportChange: (() -> Void)?
     // Avoid touching temporary attributes across the entire buffer when none were applied.
     var hasSyntaxColors = false
     var hasSQLColors = false
@@ -573,9 +575,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             documents[index].bookmarks.add(lines: Set(lines.filter { $0 >= 0 && $0 < count }))
             editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
         }
-        if matchingText, let y = item.scrollY, y.isFinite, y > 0 {
-            editor.layoutManager?.ensureLayout(forCharacterRange: NSRange(location: 0, length: text.length))
-            editor.scroll(NSPoint(x: 0, y: min(y, editor.bounds.height)))
+        if matchingText {
+            (editor as? SQLTextView)?.restoreViewport(item.viewport, legacyY: item.scrollY, language: documents[index].language)
         }
     }
     private var keepsDrafts: Bool { viewPreferences.bool(forKey: "keepDraftsOnQuit") }
@@ -594,7 +595,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             item.readOnly = !editor.isEditable
             item.selectionLength = range.length
             item.selections = (editor as? SQLTextView)?.savedSelections
-            item.scrollY = editor.visibleRect.minY
+            item.scrollY = Double(editor.enclosingScrollView?.contentView.bounds.minY ?? 0)
+            item.viewport = (editor as? SQLTextView)?.captureViewport()
             if includingDrafts && doc.dirty { item.draft = recoveryDocument(at: i) }
             return item
         }
@@ -1025,6 +1027,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             DispatchQueue.main.async { [weak editor, weak document] in
                 guard let editor, let document, document.syntaxGeneration == generation, editor.string.utf16.elementsEqual(text.utf16), let layout = editor.layoutManager else { return }
                 (editor as? SQLTextView)?.installFolds(blocks)
+                (editor as? SQLTextView)?.restoreParsedFolds(language: language)
                 (editor as? SQLTextView)?.hasSyntaxColors = !tokens.isEmpty
                 for token in tokens {
                     let color: NSColor
@@ -1090,6 +1093,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard let scroll = editor.enclosingScrollView, let container = editor.textContainer else { return }
         updateLayoutMode(editor)
         editor.isHorizontallyResizable = !wrapsLines
+        if !wrapsLines { editor.maxSize = NSSize(width: 10_000_000, height: 10_000_000) }
         scroll.hasHorizontalScroller = !wrapsLines
         container.widthTracksTextView = wrapsLines
         container.containerSize = NSSize(width: wrapsLines ? scroll.contentSize.width : CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -1420,9 +1424,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.onPlainTab = { [weak self, weak editor] in guard let self, let editor, self.resolvedIndentation(for: editor).useSpaces else { return false }; let count = self.resolvedIndentation(for: editor).spacesToNextStop(in: editor.string as NSString, at: editor.selectedRange().location); editor.insertText(String(repeating: " ", count: count), replacementRange: editor.selectedRange()); return true }
         editor.textColor = .textColor; editor.backgroundColor = .textBackgroundColor; editor.insertionPointColor = .textColor
         editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular); editor.isVerticallyResizable = true; editor.isHorizontallyResizable = true; editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); editor.textContainer?.widthTracksTextView = false
+        editor.maxSize = NSSize(width: 10_000_000, height: 10_000_000)
         editor.layoutManager?.delegate = editor.folding
         editor.textStorage?.delegate = editor.folding
         editor.folding.onCharactersChanged = { [weak editor, weak doc] range, delta in
+            editor?.pendingViewport = nil
             (editor?.enclosingScrollView?.verticalRulerView as? LineRuler)?.charactersChanged(in: range, delta: delta)
             doc?.metrics = nil
             doc?.metricsGeneration += 1
@@ -1431,6 +1437,14 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         applyIndentationStyle(to: editor)
         editor.layoutManager?.showsInvisibleCharacters = showsWhitespace
         let ruler = LineRuler(scrollView: scroll, editor: editor); ruler.document = doc; ruler.bookmarkMenu = { [weak self] in self?.makeBookmarkMenu() }; scroll.verticalRulerView = ruler; scroll.hasVerticalRuler = true; scroll.rulersVisible = true
+        editor.onViewportChange = { [weak self, weak doc] in
+            if doc?.dirty == true && self?.recoverySessionLock != nil { self?.scheduleRecovery() }
+        }
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(editor, selector: #selector(SQLTextView.viewportChanged(_:)),
+                                               name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        NotificationCenter.default.addObserver(editor, selector: #selector(SQLTextView.userScrolled(_:)),
+                                               name: NSScrollView.willStartLiveScrollNotification, object: scroll)
         if wrapsLines { applyWrap(to: editor) }
         let item = NSTabViewItem(identifier: doc); item.label = doc.title; item.view = scroll; tabs.addTabViewItem(item); tabs.selectTabViewItem(item); window.makeFirstResponder(editor); updateStatus()
     }
@@ -1693,6 +1707,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                 guard let self, let editor, let document, document.metricsGeneration == generation else { return }
                 document.metrics = index
                 self.updateRuler(editor: editor, document: document)
+                (editor as? SQLTextView)?.restoreAfterRulerUpdate()
                 if self.editors.indices.contains(self.current), self.editors[self.current] === editor { self.updateStatus() }
             }
         }
@@ -1712,7 +1727,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             item.readOnly = !editors[i].isEditable
             item.selectionLength = ((editors[i] as? SQLTextView)?.committedSelection ?? editors[i].selectedRange()).length
             item.selections = (editors[i] as? SQLTextView)?.savedSelections
-            item.scrollY = editors[i].visibleRect.minY
+            item.scrollY = Double(editors[i].enclosingScrollView?.contentView.bounds.minY ?? 0)
+            item.viewport = (editors[i] as? SQLTextView)?.captureViewport()
             return item
         }
         persistRecovery(documents: items, synchronous: false, selectedIndex: indices.firstIndex(of: current))
@@ -1771,6 +1787,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             state.selections = saved.selections
             state.readOnly = saved.readOnly
             state.scrollY = saved.scrollY
+            state.viewport = saved.viewport
             restoreEditorState(state, at: i, matchingText: true)
             scheduleSyntax(editor: editor, document: doc); scheduleMetrics(editor: editor, document: doc)
         }
