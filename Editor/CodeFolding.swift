@@ -21,6 +21,21 @@ struct FoldBlock {
             for i in a..<b where units[i] != 10 && units[i] != 13 { units[i] = token.kind == .comment ? 32 : 95 }
         }
         var stack: [(UInt16, Int)] = []
+        // SQLLexer marks standalone GO commands, including repeat counts.
+        let batches = language == .sql ? Set(tokens.compactMap { token -> Int? in
+            guard token.kind == .keyword, token.range.length == 2 else { return nil }
+            let i = token.range.location
+            return (units[i] | 32) == 103 && (units[i+1] | 32) == 111 ? i : nil
+        }) : []
+        var sqlBlocks: [(kind: String, line: Int)] = []
+        var suffix = -1
+        func nextWord(_ offset: Int) -> (start: Int, word: String) {
+            var i = offset
+            while i < units.count && SQLLexer.isWhitespace(units[i]) { i += 1 }
+            let start = i
+            while i < units.count && isWord(units[i]) { i += 1 }
+            return (start, String(decoding: units[start..<i], as: UTF16.self).uppercased())
+        }
         var indentation: [(Int, Int)] = []
         var previous = -1
         for (line, start) in starts.enumerated() {
@@ -52,9 +67,34 @@ struct FoldBlock {
                     if language == .sql && isWord(c) {
                         let a = i
                         while i < end && isWord(units[i]) { i += 1 }
+                        if batches.contains(a) {
+                            sqlBlocks.removeAll()
+                            stack.removeAll()
+                            continue
+                        }
+                        guard a != suffix, a == 0 || ![35,36,64].contains(units[a-1]) else { continue }
                         let word = String(decoding: units[a..<i], as: UTF16.self).uppercased()
-                        if word == "BEGIN" || word == "CASE" { stack.append((0, line)) }
-                        else if word == "END", let top = stack.last, top.0 == 0 { record(top.1, line); stack.removeLast() }
+                        switch word {
+                        case "BEGIN":
+                            let next = nextWord(i)
+                            if ["TRAN", "TRANSACTION", "DISTRIBUTED", "WORK", "DEFERRED", "IMMEDIATE", "EXCLUSIVE", "DIALOG", "CONVERSATION"].contains(next.word) { continue }
+                            if next.start < units.count && units[next.start] == 59 { continue } // BEGIN;
+                            sqlBlocks.append((["TRY", "CATCH"].contains(next.word) ? next.word : word, line))
+                        case "CASE", "LOOP":
+                            sqlBlocks.append((word, line))
+                        case "END":
+                            // Consume qualified endings even across comments and newlines.
+                            // END IF must never close an enclosing BEGIN.
+                            let next = nextWord(i)
+                            let qualified = ["CASE", "IF", "LOOP", "WHILE", "REPEAT", "TRY", "CATCH"].contains(next.word)
+                            if qualified { suffix = next.start }
+                            guard let top = sqlBlocks.last,
+                                  qualified ? top.kind == next.word : ["BEGIN", "CASE"].contains(top.kind)
+                            else { continue }
+                            record(top.line, qualified ? metrics.lineNumber(at: next.start) - 1 : line)
+                            sqlBlocks.removeLast()
+                        default: break
+                        }
                         continue
                     }
                 }

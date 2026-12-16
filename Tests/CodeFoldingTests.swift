@@ -12,6 +12,31 @@ import AppKit
         precondition(blocks("BEGIN\n SELECT CASE\n WHEN x THEN 'END'\n END;\nEND;", .sql).map(\.level) == [1,2])
         precondition(blocks("{\n\"a\": [\n1\n]\n}", .json).map(\.level) == [1,2])
         precondition(blocks("// {\n\"}\"\n", .cpp).isEmpty)
+        let sql = """
+        BEGIN
+          BEGIN /* tx */ TRANSACTION;
+          IF ready THEN
+            LOOP
+              CASE x
+                WHEN 1 THEN SELECT [END], 'END LOOP', @case;
+              END /* nested /* END */ */ CASE;
+            END LOOP;
+          END IF;
+          COMMIT;
+        END;
+        SELECT 42;
+        """.replacingOccurrences(of: "\n", with: "\r\n")
+        let foldedSQL = blocks(sql, .sql)
+        precondition(foldedSQL.map(\.line) == [0, 3, 4])
+        precondition(foldedSQL.map(\.last) == [10, 7, 6])
+        precondition(foldedSQL.map(\.level) == [1, 2, 3])
+        precondition(blocks("begin try\nselect 1\nend try\nbegin catch\nthrow;\nend catch", .sql).map(\.last) == [2, 5])
+        precondition(blocks("BEGIN\nCASE x\nWHEN 1 THEN 2\nEND\nCASE;\nEND;", .sql).map(\.last) == [5, 4])
+        precondition(blocks("BEGIN\nSELECT (\nGO 2 -- batch\n)\nEND;", .sql).isEmpty)
+        precondition(blocks("BEGIN\nSELECT go FROM t;\nEND;", .sql).map(\.last) == [2])
+        for tx in [";", "TRAN t", "WORK", "IMMEDIATE", "DISTRIBUTED TRANSACTION"] {
+            precondition(blocks("BEGIN \(tx)\nSELECT 1;\nEND;", .sql).isEmpty)
+        }
         _ = NSApplication.shared
         let app = App()
         app.window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 320), styleMask: [.titled], backing: .buffered, defer: false)
@@ -134,6 +159,16 @@ import AppKit
         view.insertText("/*\n", replacementRange: NSRange(location: 0, length: 0))
         settle()
         precondition(view.folding.collapsed.isEmpty && view.folding.hidden.isEmpty)
+        doc.language = .sql
+        view.string = sql
+        app.scheduleSyntax(editor: view, document: doc)
+        settle()
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        execute(10)
+        precondition(view.folding.collapsed == [0, 3, 4])
+        precondition(view.folding.hidden.contains((sql as NSString).range(of: "COMMIT").location))
+        precondition(!view.folding.hidden.contains((sql as NSString).range(of: "SELECT 42").location))
+        precondition(view.string == sql)
         print("Native layout, folding commands, navigation, editing and save passed")
     }
 }
