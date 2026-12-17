@@ -14,5 +14,8 @@ final class RecentFilesStore {
         }
         defaults.set(Array(([path] + remaining).prefix(20)), forKey: key)
     }
+    func remove(_ url: URL) {
+        defaults.set(paths.filter { $0 != url.standardizedFileURL.path }, forKey: key)
+    }
     func clear() { defaults.removeObject(forKey: key) }
 }

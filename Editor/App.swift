@@ -807,6 +807,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         appMenu.addItem(withTitle: "退出 Notepad++Mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = NSMenuItem(); bar.addItem(file); let menu = NSMenu(title: "文件"); file.submenu = menu
         for (title, action, key) in [("新建", #selector(newDocument(_:)), "n"), ("打开…", #selector(openDocument(_:)), "o"), ("保存", #selector(saveDocument(_:)), "s"), ("全部保存", #selector(saveAll(_:)), ""), ("另存为…", #selector(saveAs(_:)), "S"), ("关闭标签", #selector(closeTab(_:)), "w")] { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        addFileActions(to: menu)
         menu.addItem(withTitle: "加载会话…", action: #selector(loadSessionFile(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "保存会话…", action: #selector(saveSessionFile(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "取消打开待处理文件", action: #selector(cancelOpening(_:)), keyEquivalent: "").target = self
@@ -1015,6 +1016,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(saveCopy(_:)) { return documents.indices.contains(current) }
+        if menuItem.action == #selector(renameFile(_:)) || menuItem.action == #selector(revealFile(_:)) ||
+            menuItem.action == #selector(copyFileInfo(_:)) {
+            return documents.indices.contains(current) && documents[current].url != nil
+        }
         if menuItem.action == #selector(splitLines(_:)) {
             guard editors.indices.contains(current), let view = editors[current] as? SQLTextView else { return false }
             return view.isEditable && view.multipleSelections == nil && !view.hasMarkedText()
@@ -1648,14 +1654,14 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         return alert.runModal() == .alertSecondButtonReturn
     }
 
-    func save(_ i: Int, forcePanel: Bool) -> Bool {
+    func save(_ i: Int, forcePanel: Bool, copyTo: URL? = nil) -> Bool {
         guard documents.indices.contains(i) else { return false }
         let doc = documents[i], editor = editors[i], originalURL = doc.url
         let baseline = doc.diskSnapshot, originalTarget = doc.diskTargetURL, format = doc.format
         func committedText() -> String { (editor as? SQLTextView)?.committedString ?? editor.string }
         let committed = committedText()
-        var target = originalURL
-        if target == nil || forcePanel {
+        var target = copyTo ?? originalURL
+        if copyTo == nil && (target == nil || forcePanel) {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = originalURL?.lastPathComponent ?? "未命名.txt"
             guard panel.runModal() == .OK else { return false }
@@ -1680,6 +1686,12 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             }
             try validateDocument()
             let version = try FileSaveSafety.version(at: destination)
+            if copyTo != nil {
+                try validateCopyTarget(destination, version: version)
+                _ = try FileSaveSafety.destination(for: url, expected: destination)
+                try writeDocument(data, destination, version)
+                return true
+            }
             if let baseline, destination == originalTarget {
                 if let warning = doc.encodingWarning, data != baseline, !confirmEncoding(warning, document: doc) { return false }
                 let observation = try FileChangeCheck.observe(url: destination, original: baseline)
