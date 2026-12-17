@@ -3,7 +3,11 @@ import Foundation
 @main struct Benchmark {
     static func main() {
         let unit = "WITH src AS (SELECT 1 AS n)\r\nINSERT TOP ((SELECT n FROM src)) #t (id, label) VALUES (1, N'🙂甲')\r\nGO 2 -- split\r\n"
-        let sql = String(repeating: unit, count: 16000)
+        measure("GO", String(repeating: unit, count: 16000))
+        measure("adjacent", String(repeating: "INSERT TOP (1) #t (id, label) VALUES (1, N'🙂甲')\r\n", count: 36000))
+    }
+
+    static func measure(_ kind: String, _ sql: String) {
         let text = sql as NSString
         for option: NSString.CompareOptions in [[], .backwards] {
             let col = text.range(of: "label", options: option)
@@ -17,7 +21,7 @@ import Foundation
                 let reverse = SQLColumnHighlighter.match(sql, position: value.location + 2, allowValue: true)
                 precondition(reverse?.column == col && reverse?.values == [value])
             }
-            print("length",text.length,"column",col.location,"median ms",times.sorted()[2])
+            print(kind, "length",text.length,"column",col.location,"median ms",times.sorted()[2])
         }
     }
 }

@@ -121,7 +121,18 @@ WITH src AS (SELECT 1 AS n)
 INSERT TOP ((SELECT n FROM src)) #items (id, label) VALUES (2, N'新')
 ```
 
-当前只关联外层插入语句的显式列和值，未解析 CTE 内部的数据修改。没有分号或 `GO` 的连续语句仍可能无法区分。
+连续的 `INSERT … VALUES` 即使没有分号或 `GO`，也可按顶层换行或前一组值的右括号识别下一条插入。光标位于 `WITH` 定义中的直接插入语句时，关联范围限定在该定义内。以下两处 `label` 分别关联 '甲' 和 '乙'，点击值也只反查所属列。
+
+```sql
+WITH written AS (
+    INSERT INTO items (id, label) VALUES (1, '甲') RETURNING *
+)
+INSERT INTO audit (id, label) VALUES (2, '乙');
+```
+
+窗口性能可用 `Tests/SQLHighlightBenchmark.swift` 复测。以优化模式编译该文件和除 main.swift 外的 Editor 源码，用 `/usr/bin/time -l` 运行，统计 3.6 万条连续插入的首尾列到值、值到列各五次。计时包含选区设置、80 毫秒等待、解析、高亮和 AppKit 同步绘制，不含文件加载、滚动和屏幕物理刷新。峰值常驻内存为整个进程的占用。
+
+仅匹配有显式列清单和 `VALUES` 行的插入。多层嵌套的 `WITH`、不完整的括号和缺少明确边界的混合命令仍可能无法定位。
 
 本机优化构建上，含两段输出及 12 万组值的一条语句共 1,560,135 个 UTF-16 单元。正向查找和末值反查各测五次，解析中位耗时分别为 25.2 和 24.4 毫秒，不含界面绘制。
 

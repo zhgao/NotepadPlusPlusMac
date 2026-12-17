@@ -11,7 +11,8 @@ struct SQLColumnHighlighter {
         guard !isCancelled() else { return nil }
         let units = Array(text.utf16), n = units.count
         guard position >= 0, position <= n, n > 0 else { return nil }
-        guard let (mask, lo, hi) = SQLLexer.scan(units, position: position, isCancelled: isCancelled) else { return nil }
+        guard let (mask, lo, statementEnd) = SQLLexer.scan(units, position: position, isCancelled: isCancelled) else { return nil }
+        var hi = statementEnd
         var i = 0, nextCheck = 0
         func interrupted(_ index: Int) -> Bool {
             guard index >= nextCheck else { return false }
@@ -87,12 +88,42 @@ struct SQLColumnHighlighter {
             }
         }
 
-        // Skip complete CTE definitions, including optional column lists and
-        // nested calls. Only the outer command may supply the INSERT target.
+        // SQL Server permits adjacent statements without semicolons. Look
+        // only up to the caret, ignoring masked text and nested expressions.
+        // Keep WITH attached to its outer INSERT so the CTE grammar is checked.
         i = lo
         var command = token()
-        let hasCTE = command == "WITH"
-        if hasCTE {
+        var start = tokenStart
+        var awaitingOuter = command == "WITH"
+        var depth = 0, boundary = false
+        var cursor = start
+        while cursor < min(position, hi) {
+            if interrupted(cursor) { return nil }
+            let c = mask[cursor]
+            if c == 40 { depth += 1 }
+            if c == 41 && depth > 0 { depth -= 1 }
+            if depth == 0 {
+                if boundary && (c == 73 || c == 105 || c == 87 || c == 119 || awaitingOuter && wordUnit(c)) {
+                    i = cursor
+                    let candidate = token()
+                    if candidate == "WITH" {
+                        // A table hint starts WITH ( and belongs to its target.
+                        if token() != "(" { start = cursor; awaitingOuter = true }
+                    } else if candidate == "INSERT" {
+                        if !awaitingOuter { start = cursor }
+                        awaitingOuter = false
+                    } else if candidate == "SELECT" || candidate == "UPDATE" || candidate == "DELETE" || candidate == "MERGE" {
+                        awaitingOuter = false
+                    }
+                }
+                if c == 41 || c == 10 || c == 13 { boundary = true }
+                else if boundary && !SQLLexer.isWhitespace(c) { boundary = false }
+            }
+            cursor += 1
+        }
+        i = start
+        command = token()
+        if command == "WITH" {
             var name = token()
             if name == "RECURSIVE" { name = token() }
             while true {
@@ -110,6 +141,13 @@ struct SQLColumnHighlighter {
                     part = token()
                 } else if part == "MATERIALIZED" { part = token() }
                 guard part == "(", let last = close(i - 1) else { return nil }
+                if position >= i && position < last {
+                    // Bound a data-modifying CTE to its own body. RETURNING,
+                    // sibling definitions and the outer command are separate.
+                    hi = last
+                    command = token()
+                    break
+                }
                 i = last + 1
                 command = token()
                 if command != "," { break }
@@ -135,11 +173,10 @@ struct SQLColumnHighlighter {
             }
         }
         if target == nil {
-            let start = hasCTE ? commandStart : lo
-            let masked = String(decoding: mask[start..<hi], as: UTF16.self)
-            let whole = NSRange(location: 0, length: hi - start)
+            let masked = String(decoding: mask[commandStart..<hi], as: UTF16.self)
+            let whole = NSRange(location: 0, length: hi - commandStart)
             guard let ins = explicitInsert.firstMatch(in: masked, range: whole) else { return nil }
-            i = start + NSMaxRange(ins.range)
+            i = commandStart + NSMaxRange(ins.range)
             target = token()
         }
         guard identifier(target) else { return nil }

@@ -71,6 +71,22 @@ import AppKit
         app.textDidChange(Notification(name: NSText.didChangeNotification, object: editor))
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         precondition(editor.string == "SELECT 1;" && !marked(NSRange(location: 0, length: 1)))
+        let adjacent = """
+        WITH src AS (INSERT INTO t (id, name) VALUES (1, '甲') RETURNING *)
+        INSERT INTO u (id, name) VALUES (2, '乙')
+        INSERT TOP (1) #v (id, name) VALUES (3, '丙')
+        """ as NSString
+        editor.string = adjacent as String
+        app.textDidChange(Notification(name: NSText.didChangeNotification, object: editor))
+        let inner = adjacent.range(of: "name"), final = adjacent.range(of: "name", options: .backwards)
+        let a = adjacent.range(of: "甲"), b = adjacent.range(of: "乙"), c = adjacent.range(of: "丙")
+        move(final)
+        waitFor { marked(c) }
+        precondition(marked(final) && !marked(inner) && !marked(a) && !marked(b))
+        editor.setSelectedRange(NSRange(location: a.location, length: 0))
+        app.highlightSQL(editor, allowValue: true)
+        waitFor { marked(inner) }
+        precondition(marked(a) && !marked(b) && !marked(c) && !marked(final))
         print("SQL cancellation, large statements, rapid selection and batch invalidation passed")
     }
 }

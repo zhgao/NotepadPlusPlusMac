@@ -29,6 +29,33 @@ import Foundation
                 precondition(prior?.values == [(sql as NSString).range(of: "N'旧🙂'")])
             }
         }
+        for separator in [" ", "\n", "\r", "\r\n  ", " /* INSERT fake */ "] {
+            let sql = first + separator + second
+            verify(sql, "[标签]", ["N'甲'", "N'乙'"])
+            verify(sql, "乙", ["N'乙'"], reverse: true)
+            let text = sql as NSString
+            let firstHit = SQLColumnHighlighter.match(sql, position: text.range(of: "旧").location, allowValue: true)
+            precondition(firstHit?.column == text.range(of: "[标签]") && firstHit?.values == [text.range(of: "N'旧🙂'")])
+        }
+        verify(ctes + " SELECT * FROM nextSet\n" + second, "[标签]", ["N'甲'", "N'乙'"])
+        verify("SELECT 1\n" + second, "甲", ["N'甲'"], reverse: true)
+        verify(first + "\n" + ctes + "\n" + second, "[标签]", ["N'甲'", "N'乙'"])
+        verify("INSERT INTO t\nWITH (TABLOCK) ([标签]) VALUES (42)", "[标签]", ["42"])
+        let modified = """
+        WITH first AS (INSERT INTO t (id, label) VALUES (1, '🙂') RETURNING *),
+        other AS MATERIALIZED (INSERT INTO u (id, [标签]) VALUES (2, concat('a,b', '乙')), (3, '丙') RETURNING id)
+        INSERT INTO log (code) VALUES (99)
+        """
+        verify(modified, "[标签]", ["concat('a,b', '乙')", "'丙'"])
+        verify(modified, "乙", ["concat('a,b', '乙')"], reverse: true)
+        verify(modified, "RETURNING", [], reverse: true)
+        let data = modified as NSString
+        for (value, column) in [("🙂", "label"), ("99", "code")] {
+            let hit = SQLColumnHighlighter.match(modified, position: data.range(of: value).location, allowValue: true)
+            precondition(hit?.column == data.range(of: column))
+        }
+        verify("WITH s AS (SELECT 'INSERT INTO t ([标签]) VALUES (42)') SELECT 1", "[标签]", [])
+        verify("WITH s AS (INSERT INTO t ([标签]) SELECT 42 RETURNING *) INSERT INTO u (id) VALUES (9)", "[标签]", [])
         for bad in ["GO;", "GO 0", "GO -1", "GO 2 x", "GO3", "GOTO", "[GO]", "SELECT GO", "GO + 2",
                     "-- GO", "/*\nGO\n*/", "SELECT 'x\nGO\ny'", "SELECT $$\nGO\n$$", "SELECT [\nGO\n]"] {
             let sql = first + "\n" + bad + "\n" + second
@@ -39,7 +66,7 @@ import Foundation
         verify("WITH s AS (SELECT 1) INSERT @t ([标签]) VALUES (42)", "[标签]", ["42"])
         verify("WITH s AS (SELECT 1) SELECT * FROM s", "SELECT", [])
         verify("WITH RECURSIVE s(x) AS NOT MATERIALIZED (SELECT 1) INSERT INTO t ([标签]) VALUES (42)", "42", ["42"], reverse: true)
-        verify("WITH s AS (INSERT INTO t ([标签]) VALUES (42) RETURNING *) SELECT * FROM s", "[标签]", [])
+        verify("WITH s AS (INSERT INTO t ([标签]) VALUES (42) RETURNING *) SELECT * FROM s", "[标签]", ["42"])
         verify("WITH s AS (SELECT 1) INSERT OR REPLACE INTO t ([标签]) VALUES (42)", "[标签]", ["42"])
         verify("WITH s AS (SELECT 1) INSERT INTO t ([标签]) SELECT 1 FROM s", "[标签]", [])
         verify("WITH x AS (SELECT 1), y AS (SELECT 2) INSERT TOP(2) INTO t ([标签]) VALUES (1),(2)", "[标签]", ["1", "2"])
