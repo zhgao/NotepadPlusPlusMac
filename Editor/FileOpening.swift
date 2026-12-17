@@ -8,15 +8,10 @@ struct PreparedFile {
 
     init(data: Data, preferred: TextFileCodec.Format?) throws {
         self.data = data
-        if let preferred, let decoded = TextFileCodec.decode(data, as: preferred),
-           TextFileCodec.encode(decoded, format: preferred) == data {
-            text = decoded
-            format = preferred
-        } else if preferred == nil, let detected = TextFileCodec.decode(data) {
-            (text, format) = detected
-        } else {
+        guard let detected = TextFileCodec.read(data, preferred: preferred) else {
             throw NSError(domain: "NoteMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法无损读取文件，请在“编码 → 按编码打开文件”中指定匹配的编码和 BOM。"])
         }
+        (text, format) = detected
         warning = TextFileCodec.warning(for: data, format: format)
     }
 }

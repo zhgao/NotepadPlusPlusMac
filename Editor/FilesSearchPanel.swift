@@ -7,6 +7,7 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
     private let query = NSComboBox()
     private var history: SearchHistory!
     private let filter = NSComboBox()
+    private let encoding = NSPopUpButton(frame: .zero, pullsDown: false)
     private let regex = NSButton(checkboxWithTitle: "正则表达式", target: nil, action: nil)
     private let caseSensitive = NSButton(checkboxWithTitle: "区分大小写", target: nil, action: nil)
     private let wholeWord = NSButton(checkboxWithTitle: "全词匹配", target: nil, action: nil)
@@ -43,7 +44,13 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
         stack.addArrangedSubview(queryRow)
         filter.identifier = NSUserInterfaceItemIdentifier("fileNameFilter")
         filter.placeholderString = "例如：*.sql;!*.generated.sql"
-        let filterRow = NSStackView(views: [NSTextField(labelWithString: "文件过滤："), filter]); filterRow.orientation = .horizontal
+        encoding.identifier = NSUserInterfaceItemIdentifier("fileSearchEncoding")
+        encoding.addItem(withTitle: "自动识别")
+        for format in TextFileCodec.Format.allCases { encoding.addItem(withTitle: TextFileCodec.label(format)) }
+        encoding.toolTip = "按指定编码读取磁盘文件，已打开的文件使用编辑器内容"
+        let filterRow = NSStackView(views: [NSTextField(labelWithString: "文件过滤："), filter,
+                                           NSTextField(labelWithString: "编码："), encoding])
+        filterRow.orientation = .horizontal
         stack.addArrangedSubview(filterRow)
         stack.addArrangedSubview(NSStackView(views: [regex, caseSensitive, wholeWord, recursive, hiddenFolders]))
         stack.addArrangedSubview(history.controls())
@@ -53,13 +60,17 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
         refinement.install(in: stack, table: table)
         refinement.makeLoader = { [weak self] in
             let buffers = self?.openDocuments() ?? [:]
+            // The popup can change after a search. Keep the source encoding
+            // attached to the hits, including subsequent searches within them.
+            var formats: [URL: TextFileCodec.Format] = [:]
+            for hit in self?.hits ?? [] { formats[hit.url] = hit.preferred }
             return { url in
                 if let text = buffers[url.standardizedFileURL.resolvingSymlinksInPath()] { return text }
                 guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
                       info.isRegularFile == true, info.isSymbolicLink != true,
                       let size = info.fileSize, size <= 5_000_000,
                       let data = try? Data(contentsOf: url), data.count <= 5_000_000 else { return nil }
-                return TextFileCodec.decode(data)?.0
+                return TextFileCodec.read(data, preferred: formats[url])?.0
             }
         }
         refinement.changed = { [weak self] in
@@ -107,8 +118,10 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
         cancellation?.cancel(); let token = SearchCancellation(); cancellation = token; generation += 1; let run = generation
         refinement.reset([]); message.stringValue = "正在搜索…"
         let buffers = openDocuments()
+        let index = encoding.indexOfSelectedItem - 1
+        let preferred = index >= 0 ? TextFileCodec.Format.allCases[index] : nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try FilesSearch.search(directory: directory, query: term, options: options, recursive: includeSubfolders, cancellation: token, fileFilter: patterns, includeHiddenFolders: includeHiddenFolders, openDocuments: buffers) }
+            let result = Result { try FilesSearch.search(directory: directory, query: term, options: options, recursive: includeSubfolders, cancellation: token, fileFilter: patterns, includeHiddenFolders: includeHiddenFolders, openDocuments: buffers, preferred: preferred) }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == run else { return }
                 switch result {

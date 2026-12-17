@@ -18,7 +18,7 @@ extension BufferSearch.Hit: RefinableHit {
 extension FileSearchHit: RefinableHit {
     var sourceKey: URL { url }
     func replacingMatch(_ range: NSRange, line: Int, preview: String) -> Self {
-        Self(url: url, line: line, preview: preview, range: range, digest: digest)
+        Self(url: url, line: line, preview: preview, range: range, digest: digest, preferred: preferred)
     }
 }
 

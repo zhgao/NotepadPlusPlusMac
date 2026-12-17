@@ -7,6 +7,7 @@ struct FileSearchHit {
     let preview: String
     let range: NSRange
     let digest: Data
+    var preferred: TextFileCodec.Format? = nil
 }
 struct FileSearchReport {
     var hits: [FileSearchHit] = []
@@ -22,7 +23,7 @@ enum FilesSearch {
         let length = (text as NSString).length
         return hit.range.location != NSNotFound && hit.range.location <= length && hit.range.length <= length - hit.range.location && digest(text) == hit.digest
     }
-    static func search(directory: URL, query: String, options: SearchOptions, recursive: Bool, cancellation: SearchCancellation, fileFilter: String = "*", includeHiddenFolders: Bool = false, openDocuments: [URL: String] = [:], maxFileBytes: Int = 5_000_000, maxHits: Int = 10_000) throws -> FileSearchReport {
+    static func search(directory: URL, query: String, options: SearchOptions, recursive: Bool, cancellation: SearchCancellation, fileFilter: String = "*", includeHiddenFolders: Bool = false, openDocuments: [URL: String] = [:], maxFileBytes: Int = 5_000_000, maxHits: Int = 10_000, preferred: TextFileCodec.Format? = nil) throws -> FileSearchReport {
         let regex = try SearchEngine.expression(query, options: options)
         let filter = try FileNameFilter(fileFilter)
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey, .isHiddenKey, .fileSizeKey]
@@ -45,13 +46,16 @@ enum FilesSearch {
                 if info.isRegularFile == true && !filter.matches(url.lastPathComponent) { report.filtered += 1; continue }
                 guard info.isRegularFile == true, let size = info.fileSize, size <= maxFileBytes else { report.skipped += 1; continue }
                 let text: String
+                let diskFormat: TextFileCodec.Format?
                 if !openDocuments.isEmpty, let buffer = openDocuments[url.standardizedFileURL.resolvingSymlinksInPath()] {
                     guard buffer.utf8.count <= maxFileBytes else { report.skipped += 1; continue }
                     text = buffer
+                    diskFormat = nil
                 } else {
                     let data = try Data(contentsOf: url)
-                    guard data.count <= maxFileBytes, let decoded = TextFileCodec.decode(data) else { report.skipped += 1; continue }
+                    guard data.count <= maxFileBytes, let decoded = TextFileCodec.read(data, preferred: preferred) else { report.skipped += 1; continue }
                     text = decoded.0
+                    diskFormat = preferred
                 }
                 guard !text.utf16.contains(0) else { report.skipped += 1; continue }
                 report.scanned += 1
@@ -67,7 +71,7 @@ enum FilesSearch {
                     let line = metrics.lineNumber(at: match.range.location)
                     let lineRange = ns.lineRange(for: NSRange(location: min(match.range.location, ns.length), length: 0))
                     let preview = ns.substring(with: lineRange).trimmingCharacters(in: .newlines)
-                    report.hits.append(FileSearchHit(url: url, line: line, preview: String(preview.prefix(300)), range: match.range, digest: fingerprint))
+                    report.hits.append(FileSearchHit(url: url, line: line, preview: String(preview.prefix(300)), range: match.range, digest: fingerprint, preferred: diskFormat))
                 }
                 if report.cancelled || report.truncated { break }
             } catch { report.skipped += 1 }

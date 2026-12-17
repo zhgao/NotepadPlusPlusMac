@@ -14,8 +14,68 @@ import AppKit
         app.newDocument(nil)
         var warnings = 0
         app.confirmAmbiguousEncoding = { _ in warnings += 1; return true }
-        let content = "中文🙂\r\nSELECT 1\nA\rB"
+        // Independent byte fixtures for the manually selected Windows pages.
+        let samples: [TextFileCodec.Format: (String, Data)] = [
+            .big5: ("中文", Data([164, 164, 164, 229])),
+            .shiftJIS: ("日本語", Data([147, 250, 150, 123, 140, 234])),
+            .korean: ("한국어", Data([199, 209, 177, 185, 190, 238])),
+            .thai: ("ภาษาไทย", Data([192, 210, 201, 210, 228, 183, 194])),
+            .cp1250: ("Łódź", Data([163, 243, 100, 159])),
+            .cp1251: ("Привет", Data([207, 240, 232, 226, 229, 242])),
+            .cp1252: ("€ café", Data([128, 32, 99, 97, 102, 233])),
+            .cp1253: ("Ελλάδα", Data([197, 235, 235, 220, 228, 225])),
+            .cp1254: ("İstanbul", Data([221, 115, 116, 97, 110, 98, 117, 108])),
+            .cp1255: ("שלום", Data([249, 236, 229, 237])),
+            .cp1256: ("مرحبا", Data([227, 209, 205, 200, 199])),
+            .cp1257: ("Rīga", Data([82, 238, 103, 97])),
+            .cp1258: ("Đôi", Data([208, 244, 105])),
+            .latin1: ("café", Data([99, 97, 102, 233])),
+            .iso2: ("Ł", Data([163])),
+            .iso3: ("Ħ", Data([161])),
+            .iso4: ("Ā", Data([192])),
+            .iso5: ("Я", Data([207])),
+            .iso6: ("ع", Data([217])),
+            .iso7: ("Ω", Data([217])),
+            .iso8: ("ש", Data([249])),
+            .iso9: ("ğ", Data([240])),
+            .iso10: ("Ā", Data([192])),
+            .iso11: ("ก", Data([161])),
+            .iso13: ("Ģ", Data([204])),
+            .iso14: ("Ẁ", Data([168])),
+            .iso15: ("€", Data([164])),
+            .iso16: ("Ș", Data([170])),
+            .cp437: ("Ç", Data([128])),
+            .cp720: ("ع", Data([227])),
+            .cp737: ("Ω", Data([151])),
+            .cp775: ("Ā", Data([160])),
+            .cp850: ("ø", Data([155])),
+            .cp852: ("Ł", Data([157])),
+            .cp855: ("Я", Data([224])),
+            .cp857: ("ğ", Data([167])),
+            .cp858: ("€", Data([213])),
+            .cp860: ("ã", Data([132])),
+            .cp861: ("Þ", Data([141])),
+            .cp862: ("ש", Data([153])),
+            .cp863: ("é", Data([130])),
+            .cp865: ("ø", Data([155])),
+            .cp866: ("Я", Data([159])),
+            .cp869: ("Ω", Data([213])),
+            .cp936: ("简体", Data([188, 242, 204, 229])),
+            .eucKR: ("한국어", Data([199, 209, 177, 185, 190, 238])),
+            .macCyrillic: ("Я", Data([159])),
+            .koi8u: ("Ї", Data([183])),
+            .koi8r: ("Я", Data([241])),
+        ]
         for format in TextFileCodec.Format.allCases {
+            let sample = samples[format]
+            precondition(format.manual == (sample != nil))
+            let first = sample?.0 ?? "中文🙂"
+            let content = first + "\r\nSELECT 1\nA\rB"
+            if let (text, bytes) = sample {
+                precondition(TextFileCodec.decode(bytes, as: format) == text, format.rawValue)
+                precondition(TextFileCodec.encode(text, format: format) == bytes, format.rawValue)
+                precondition(TextFileCodec.encode("🙂", format: format) == nil)
+            }
             let url = root.appendingPathComponent(format.rawValue + ".sql")
             let original = TextFileCodec.encode(content, format: format)!
             if format == .utf16LEPlain || format == .utf16BEPlain {
@@ -23,7 +83,7 @@ import AppKit
                 precondition(original == independent)
             }
             try original.write(to: url)
-            app.openFiles([url])
+            app.openFiles([url], preferred: sample == nil ? nil : format)
             let index = app.current, editor = app.editors[index], doc = app.documents[index]
             if format == .utf16LEPlain || format == .utf16BEPlain {
                 precondition(doc.encodingWarning != nil)
@@ -37,13 +97,24 @@ import AppKit
                 app.convertLineEndings(item)
                 precondition(app.save(index, forcePanel: false))
                 let disk = try Data(contentsOf: url)
-                let expected = ["中文🙂", "SELECT 1", "A", "B"].joined(separator: ending.separator)
+                let expected = [first, "SELECT 1", "A", "B"].joined(separator: ending.separator)
                 precondition(disk == TextFileCodec.encode(expected, format: format))
                 try app.reloadFromDisk(index)
                 precondition(editor.string.utf8.elementsEqual(expected.utf8))
             }
             warnings = 0
         }
+        precondition(TextFileCodec.singleBytePages.count == 44)
+        for format in TextFileCodec.singleBytePages.keys {
+            for value in 0...255 {
+                let byte = Data([UInt8(value)])
+                if let text = TextFileCodec.decode(byte, as: format) {
+                    precondition(TextFileCodec.encode(text, format: format) == byte)
+                }
+            }
+        }
+        precondition(TextFileCodec.decode(Data([0x81]), as: .cp1252) == nil)
+        precondition(TextFileCodec.encode("\u{FFFD}", format: .cp1252) == nil)
         let chinese = root.appendingPathComponent("explicit.txt")
         let raw = Data([0x4E,0x2D,0x65,0x87])
         try raw.write(to: chinese)

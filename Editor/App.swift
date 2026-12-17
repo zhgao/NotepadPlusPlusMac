@@ -778,7 +778,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         filesSearchPanel?.show()
     }
     func openSearchHit(_ hit: FileSearchHit) {
-        openFiles([hit.url]) { [weak self] index in self?.navigate(hit, at: index) }
+        openFiles([hit.url], preferred: hit.preferred) { [weak self] index in self?.navigate(hit, at: index) }
     }
     private func navigate(_ hit: FileSearchHit, at index: Int) {
         let editor = editors[index]
@@ -917,7 +917,21 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let encodingItem = NSMenuItem(); bar.addItem(encodingItem); let encodingMenu = NSMenu(title: "编码"); encodingItem.submenu = encodingMenu
         for (title, action) in [("按编码打开文件…", #selector(openWithEncoding(_:))), ("转换保存编码", #selector(convertEncoding(_:))), ("按编码重新读取", #selector(reopenEncoding(_:)))] {
             let root = NSMenuItem(title: title, action: nil, keyEquivalent: ""); let submenu = NSMenu(title: title)
-            for (index, format) in TextFileCodec.Format.allCases.enumerated() { let item = NSMenuItem(title: TextFileCodec.label(format), action: action, keyEquivalent: ""); item.tag = index; submenu.addItem(item) }
+            var groups = [String: NSMenu]()
+            for (index, format) in TextFileCodec.Format.allCases.enumerated() {
+                let item = NSMenuItem(title: TextFileCodec.label(format), action: action, keyEquivalent: "")
+                item.tag = index
+                guard let group = format.menuGroup else { submenu.addItem(item); continue }
+                if groups[group] == nil {
+                    if groups.isEmpty { submenu.addItem(.separator()) }
+                    let child = NSMenu(title: group)
+                    let parent = NSMenuItem(title: group, action: nil, keyEquivalent: "")
+                    parent.submenu = child
+                    submenu.addItem(parent)
+                    groups[group] = child
+                }
+                groups[group]?.addItem(item)
+            }
             root.submenu = submenu; encodingMenu.addItem(root)
         }
         let endingItem = NSMenuItem(); bar.addItem(endingItem); let endingMenu = NSMenu(title: "换行"); endingItem.submenu = endingMenu
