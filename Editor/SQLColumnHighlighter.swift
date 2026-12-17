@@ -2,9 +2,14 @@ import Foundation
 
 // INSERT column/value matching, inspired by zhgao/npp-sql-column-highlighter (MIT).
 struct SQLColumnHighlighter {
-    private static let explicitInsert = try! NSRegularExpression(
-        pattern: #"(?<![\w@.$#])INSERT(?:\s+OR\s+(?:REPLACE|IGNORE|ABORT|FAIL|ROLLBACK)|\s+(?:LOW_PRIORITY|DELAYED|HIGH_PRIORITY|IGNORE))*\s+INTO\b"#,
-        options: [.caseInsensitive])
+    // Permit same-line T-SQL statements after a known command, but don't
+    // search arbitrary prose or a nested expression for INSERT INTO.
+    private static let commandHeads: Set<String> = [
+        "ALTER", "BEGIN", "COMMIT", "CREATE", "DECLARE", "DELETE", "DROP",
+        "ELSE", "END", "EXEC", "EXECUTE", "EXPLAIN", "IF", "INSERT", "MERGE", "PRINT",
+        "RETURN", "ROLLBACK", "SELECT", "SET", "TRUNCATE", "UPDATE", "USE",
+        "WHILE", "WITH"
+    ]
     struct Match { let column: NSRange; let values: [NSRange] }
 
     static func match(_ text: String, position: Int, allowValue: Bool, isCancelled: () -> Bool = { false }) -> Match? {
@@ -93,7 +98,8 @@ struct SQLColumnHighlighter {
                 } while i < hi && mask[i] == 1
                 return "<quoted>"
             } else { i += 1 }
-            if i - begin > 12 { return "<identifier>" }
+            // HIGH_PRIORITY is the longest recognized modifier.
+            if i - begin > 13 { return "<identifier>" }
             return String(decoding: mask[begin..<i], as: UTF16.self).uppercased()
         }
 
@@ -114,6 +120,7 @@ struct SQLColumnHighlighter {
         var start = tokenStart
         var awaitingOuter = command == "WITH"
         var depth = 0, boundary = false
+        var inScript = command.map(commandHeads.contains) ?? false
         var cursor = start
         while cursor < min(position, hi) {
             if interrupted(cursor) { return nil }
@@ -121,14 +128,28 @@ struct SQLColumnHighlighter {
             if c == 40 { depth += 1 }
             if c == 41 && depth > 0 { depth -= 1 }
             if depth == 0 {
-                if boundary && (c == 73 || c == 105 || c == 87 || c == 119 || awaitingOuter && wordUnit(c)) {
+                // The lexer masks comments as spaces. Check both immediate
+                // separation and the preceding significant unit to exclude
+                // @insert, dbo. /* ... */ insert and unfinished operators.
+                let insertCandidate = c == 73 || c == 105
+                var inline = false
+                if insertCandidate && !boundary && inScript && cursor > lo &&
+                    SQLLexer.isWhitespace(mask[cursor - 1]) {
+                    var prior = cursor - 1
+                    while prior > lo && SQLLexer.isWhitespace(mask[prior]) {
+                        if prior % 4096 == 0 && isCancelled() { return nil }
+                        prior -= 1
+                    }
+                    inline = mask[prior] == 1 || wordUnit(mask[prior])
+                }
+                if inline || (boundary && (insertCandidate || c == 87 || c == 119 || awaitingOuter && wordUnit(c))) {
                     i = cursor
                     let candidate = token()
                     if candidate == "WITH" {
                         // A table hint starts WITH ( and belongs to its target.
-                        if token() != "(" { start = cursor; awaitingOuter = true }
+                        if token() != "(" { start = cursor; awaitingOuter = true; inScript = true }
                     } else if candidate == "INSERT" {
-                        if !awaitingOuter { start = cursor }
+                        if !awaitingOuter { start = cursor; inScript = true }
                         awaitingOuter = false
                     } else if candidate == "SELECT" || candidate == "UPDATE" || candidate == "DELETE" || candidate == "MERGE" {
                         awaitingOuter = false
@@ -175,7 +196,6 @@ struct SQLColumnHighlighter {
             }
             guard command == "INSERT" else { return nil }
         }
-        let commandStart = tokenStart
         var target: String?
         if command == "INSERT" {
             let modifier = token()
@@ -186,18 +206,21 @@ struct SQLColumnHighlighter {
                 target = token()
                 if target == "PERCENT" { target = token() }
                 if target == "INTO" { target = token() }
-            } else if modifier == "INTO" {
-                target = token()
-            } else if let modifier, !["OR", "IGNORE", "LOW_PRIORITY", "HIGH_PRIORITY", "DELAYED"].contains(modifier) {
-                target = modifier
+            } else {
+                var part = modifier
+                var modified = false
+                while let word = part {
+                    if word == "OR" {
+                        guard let mode = token(), ["REPLACE", "IGNORE", "ABORT", "FAIL", "ROLLBACK"].contains(mode) else { return nil }
+                    } else if !["IGNORE", "LOW_PRIORITY", "HIGH_PRIORITY", "DELAYED"].contains(word) {
+                        break
+                    }
+                    modified = true
+                    part = token()
+                }
+                if modified && part != "INTO" { return nil }
+                target = part == "INTO" ? token() : part
             }
-        }
-        if target == nil {
-            let masked = String(decoding: mask[commandStart..<hi], as: UTF16.self)
-            let whole = NSRange(location: 0, length: hi - commandStart)
-            guard let ins = explicitInsert.firstMatch(in: masked, range: whole) else { return nil }
-            i = commandStart + NSMaxRange(ins.range)
-            target = token()
         }
         guard identifier(target) else { return nil }
         var part = token()

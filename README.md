@@ -134,6 +134,14 @@ WITH written AS (
 INSERT INTO audit (id, label) VALUES (2, '乙');
 ```
 
+同一行混排命令时，若脚本以已识别的命令开头（如 `IF`、`BEGIN`、`SET`、`SELECT`），也会在顶层寻找独立的 `INSERT`。下面两个 `label` 分别关联各自分支的值，`audit` 不参与反查。
+
+```sql
+IF @ready = 1 INSERT INTO t (id, label) VALUES (0, N'旧') ELSE INSERT TOP (2) #t (id, label) OUTPUT INSERTED.id INTO @log (audit) VALUES (1, N'甲'), (2, N'乙')
+```
+
+`Tests/SQLBatchBenchmark.swift` 的混合命令样本包含 2.1 万组同一行的 IF、BEGIN、INSERT TOP 和 ELSE PRINT。优化构建首尾各运行五次，正向解析中位耗时约 17.4 和 28.7 毫秒，反查也逐次核对所属列。计时不含界面绘制。
+
 窗口性能可用 `Tests/SQLHighlightBenchmark.swift` 复测。以优化模式编译该文件和除 main.swift 外的 Editor 源码，用 `/usr/bin/time -l` 运行，统计 3.6 万条连续插入的首尾列到值、值到列各五次。计时包含选区设置、16 毫秒等待、解析、高亮和 AppKit 同步绘制，不含文件加载、滚动和屏幕物理刷新。峰值常驻内存为整个进程的占用。
 
 仅匹配有显式列清单和 `VALUES` 行的插入。当 `WITH` 的定义以另一个 `WITH` 开头时，按光标所在的定义逐层定位，不关联其他层的同名列。该功能只分析文本，不校验数据库是否允许执行相应的嵌套语句。不完整的括号和缺少明确边界的混合命令仍可能无法定位。

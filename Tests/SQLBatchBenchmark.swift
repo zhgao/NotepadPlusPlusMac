@@ -9,6 +9,8 @@ import Foundation
                 + String(repeating: ") SELECT * FROM s", count: level)
             measure("depth \(level)", nested)
         }
+        let mixed = "IF @ok = 1 BEGIN INSERT TOP (1) #t (id, label) VALUES (1, N'🙂甲') END ELSE PRINT 'skip' "
+        measure("mixed", String(repeating: mixed, count: 21000))
         measure("GO", String(repeating: unit, count: 16000))
         measure("adjacent", String(repeating: "INSERT TOP (1) #t (id, label) VALUES (1, N'🙂甲')\r\n", count: 36000))
     }

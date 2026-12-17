@@ -143,9 +143,9 @@
 
 | 编号 | 状态 | 需要补齐的内容 | 建议 |
 | --- | --- | --- | --- |
-| J01 | 待完善 | 已补嵌套注释、临时表、Oracle 引号及多种 INSERT 修饰符，跳过列值数不符的行。已支持 SQL Server OUTPUT、OUTPUT INTO、两段输出和 WITH 表提示，跳过输出目标列。文首和分号后支持 INSERT TOP、PERCENT 和省略 INTO。已支持带次数及注释的 GO 分隔符、多段 CTE 后的 INSERT TOP 和省略 INTO。已支持连续无分号 INSERT VALUES 和 CTE 内直接 INSERT VALUES 的双向定位。支持逐层定位嵌套 WITH，已测 4096 层双向关联和 1 万层性能。混合命令的歧义边界仍需完善 | 优先 |
-| J02 | 待验证 | 优化构建下重复中文双行 INSERT 共 1,989,954 个 UTF-16 单元，首尾各测 5 次，关联范围正确，解析中位耗时 4.0 / 6.8 ms。已测 12 万行值的双向定位与解析取消，以及 4096 行值的连续 200 次选区变化、切换标签和编辑中断。TOP 与双 OUTPUT 组合的 12 万组值正向与末值反查中位耗时为 23.9 / 23.7 ms（Tests/SQLInsertBenchmark.swift）。1.6 万个 GO 批次共 1,792,000 个 UTF-16 单元，首尾批次同名列各测 5 次，双向定位正确，正向解析中位耗时 3.9 / 16.4 ms（Tests/SQLBatchBenchmark.swift）。同一基准中新增 3.6 万条连续无分号 INSERT，共 180 万个 UTF-16 单元，首尾各测 5 次，双向定位正确，正向解析中位耗时 23.8 / 32.5 ms。同一连续脚本的窗口测试中，首尾列到值中位耗时 54.2 / 62.5 ms，值到列 54.0 / 62.3 ms，整个测试进程峰值常驻内存 150.3 MiB（Tests/SQLHighlightBenchmark.swift）。包含 16 ms 等待和 AppKit 同步绘制，不含滚动和屏幕物理刷新。跨设备交互仍待验证 | 优先 |
-| J03 | 待验证 | 已移植[原插件 19707da 的 SQL 场景](https://github.com/zhgao/npp-sql-column-highlighter/blob/19707da2780376b7876e54859ac4eee4c002436f/tests/test_highlighter.cpp#L175-L251)，含中文多行真机样例。已按字形坐标向 Mac 文本视图发送模拟鼠标事件，验证单击列名、双击中文值及同名列隔离。仍待对照 Windows DLL 和实体鼠标实测 | 优先 |
+| J01 | 待完善 | 已补嵌套注释、临时表、Oracle 引号及多种 INSERT 修饰符，跳过列值数不符的行。已支持 SQL Server OUTPUT、OUTPUT INTO、两段输出和 WITH 表提示，跳过输出目标列。文首和分号后支持 INSERT TOP、PERCENT 和省略 INTO。已支持带次数及注释的 GO 分隔符、多段 CTE 后的 INSERT TOP 和省略 INTO。已支持连续无分号 INSERT VALUES 和 CTE 内直接 INSERT VALUES 的双向定位。支持逐层定位嵌套 WITH，已测 4096 层双向关联和 1 万层性能。同一行 IF、BEGIN、ELSE、SET、SELECT 等混合命令可定位独立 INSERT，隔离同名列和输出目标。未知命令开头和不完整语句仍有歧义 | 优先 |
+| J02 | 待验证 | 优化构建下重复中文双行 INSERT 共 1,989,954 个 UTF-16 单元，首尾各测 5 次，关联范围正确，解析中位耗时 4.0 / 6.8 ms。已测 12 万行值的双向定位与解析取消，以及 4096 行值的连续 200 次选区变化、切换标签和编辑中断。TOP 与双 OUTPUT 组合的 12 万组值正向与末值反查中位耗时为 23.9 / 23.7 ms（Tests/SQLInsertBenchmark.swift）。1.6 万个 GO 批次共 1,792,000 个 UTF-16 单元，首尾批次同名列各测 5 次，双向定位正确，正向解析中位耗时 3.9 / 16.4 ms（Tests/SQLBatchBenchmark.swift）。同一基准中新增 3.6 万条连续无分号 INSERT，共 180 万个 UTF-16 单元，首尾各测 5 次，双向定位正确，正向解析中位耗时 23.8 / 32.5 ms。同一连续脚本的窗口测试中，首尾列到值中位耗时 54.2 / 62.5 ms，值到列 54.0 / 62.3 ms，整个测试进程峰值常驻内存 150.3 MiB（Tests/SQLHighlightBenchmark.swift）。包含 16 ms 等待和 AppKit 同步绘制，不含滚动和屏幕物理刷新。2.1 万组同一行混合命令共 184.8 万个 UTF-16 单元，首尾列解析中位耗时 17.4 / 28.7 ms，双向定位通过。跨设备交互仍待验证 | 优先 |
+| J03 | 待验证 | 已移植[原插件 19707da 的 SQL 场景](https://github.com/zhgao/npp-sql-column-highlighter/blob/19707da2780376b7876e54859ac4eee4c002436f/tests/test_highlighter.cpp#L175-L251)，含中文多行真机样例。已按字形坐标向 Mac 文本视图发送模拟鼠标事件，验证嵌套 WITH 和同一行 IF/ELSE 分支中的单击列名、双击中文值及同名列隔离。仍待对照 Windows DLL 和实体鼠标实测 | 优先 |
 
 ## 选择与验收方式
 
