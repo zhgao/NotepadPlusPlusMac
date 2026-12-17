@@ -115,7 +115,15 @@ import AppKit
         precondition(second.verticalEdges.isEmpty && view.verticalEdges.isEmpty)
         app.tabs.selectTabViewItem(at: 0)
         app.window.displayIfNeeded()
-        precondition(view.splitWidth == available)
+        // The ruler and scrollbars can resize the text area after tab activation.
+        // Clearing guides must follow the current viewport, not its initial size.
+        let padding = view.textContainerInset.width + view.textContainer!.lineFragmentPadding
+        let currentWidth = view.visibleRect.width - 2 * padding
+        precondition(currentWidth > 10 * view.cellWidth && view.splitWidth == currentWidth)
+        app.window.setContentSize(NSSize(width: 410, height: 280))
+        app.window.contentView?.layoutSubtreeIfNeeded()
+        app.window.displayIfNeeded()
+        precondition(view.splitWidth == view.visibleRect.width - 2 * padding && view.splitWidth < currentWidth)
         view.string = String(repeating: "abc", count: 100)
         view.setSelectedRange(zero)
         app.splitLines(nil)
