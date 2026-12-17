@@ -1,7 +1,7 @@
 import AppKit
 
 final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
-    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 564), styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 850, height: 645), styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
     private let path = NSTextField(labelWithString: "尚未选择文件夹")
     private let recent = NSPopUpButton(frame: .zero, pullsDown: true)
     private let query = NSComboBox()
@@ -15,7 +15,8 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
     private let message = NSTextField(labelWithString: "")
     private let table = NSTableView()
     private var directory: URL?
-    private var hits: [FileSearchHit] = []
+    private let refinement = ResultRefinement<FileSearchHit>()
+    private var hits: [FileSearchHit] { refinement.hits }
     private var cancellation: SearchCancellation?
     private var generation = 0
     var openDocuments: () -> [URL: String] = { [:] }
@@ -49,6 +50,23 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
         stack.addArrangedSubview(NSStackView(views: [NSButton(title: "查找全部", target: self, action: #selector(search(_:))), NSButton(title: "取消搜索", target: self, action: #selector(cancel(_:)))]))
         for (name, width) in [("文件", 230.0), ("行", 55.0), ("内容", 430.0)] { let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(name)); col.title = name; col.width = width; table.addTableColumn(col) }
         table.delegate = self; table.dataSource = self; table.target = self; table.doubleAction = #selector(openSelected(_:))
+        refinement.install(in: stack, table: table)
+        refinement.makeLoader = { [weak self] in
+            let buffers = self?.openDocuments() ?? [:]
+            return { url in
+                if let text = buffers[url.standardizedFileURL.resolvingSymlinksInPath()] { return text }
+                guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                      info.isRegularFile == true, info.isSymbolicLink != true,
+                      let size = info.fileSize, size <= 5_000_000,
+                      let data = try? Data(contentsOf: url), data.count <= 5_000_000 else { return nil }
+                return TextFileCodec.decode(data)?.0
+            }
+        }
+        refinement.changed = { [weak self] in
+            guard let self else { return }
+            self.table.deselectAll(nil)
+            self.table.reloadData()
+        }
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.documentView = table
         stack.addArrangedSubview(scroll); stack.addArrangedSubview(message)
         panel.contentView = stack
@@ -58,7 +76,7 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
     }
     func show() { panel.center(); panel.makeKeyAndOrderFront(nil) }
-    func setDirectory(_ url: URL) { cancellation?.cancel(); generation += 1; hits = []; table.reloadData(); message.stringValue = ""; directory = url; path.stringValue = url.path }
+    func setDirectory(_ url: URL) { cancellation?.cancel(); generation += 1; refinement.reset([]); message.stringValue = ""; directory = url; path.stringValue = url.path }
     private func refreshRecent() {
         recent.removeAllItems()
         recent.addItem(withTitle: "最近目录")
@@ -87,7 +105,7 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
         do { _ = try SearchEngine.expression(term, options: options) } catch { message.stringValue = "查找失败：\(error.localizedDescription)"; return }
         history.record(includeSecond: true, directory: directory)
         cancellation?.cancel(); let token = SearchCancellation(); cancellation = token; generation += 1; let run = generation
-        hits = []; table.reloadData(); message.stringValue = "正在搜索…"
+        refinement.reset([]); message.stringValue = "正在搜索…"
         let buffers = openDocuments()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try FilesSearch.search(directory: directory, query: term, options: options, recursive: includeSubfolders, cancellation: token, fileFilter: patterns, includeHiddenFolders: includeHiddenFolders, openDocuments: buffers) }
@@ -95,14 +113,14 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
                 guard let self, self.generation == run else { return }
                 switch result {
                 case .success(let report):
-                    self.hits = report.hits; self.table.reloadData()
+                    self.refinement.reset(report.hits)
                     self.message.stringValue = "\(report.cancelled ? "已取消；" : "")找到 \(report.hits.count) 处，扫描 \(report.scanned) 个文件，过滤 \(report.filtered) 个，跳过 \(report.skipped) 个\(report.truncated ? "；已达结果上限" : "")"
                 case .failure(let error): self.message.stringValue = "搜索失败：\(error.localizedDescription)"
                 }
             }
         }
     }
-    func windowWillClose(_ notification: Notification) { cancellation?.cancel(); generation += 1; message.stringValue = "搜索已取消" }
+    func windowWillClose(_ notification: Notification) { refinement.cancel(); cancellation?.cancel(); generation += 1; message.stringValue = "搜索已取消" }
     func numberOfRows(in tableView: NSTableView) -> Int { hits.count }
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
         guard hits.indices.contains(row), let column else { return nil }
