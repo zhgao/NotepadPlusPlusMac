@@ -446,6 +446,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var bookmarkPasteboard = NSPasteboard.general
     var workspaceSplit: NSSplitViewController?
     var workspaceSidebar: WorkspaceSidebar?
+    var documentList: DocumentList?
+    var documentListItem: NSSplitViewItem?
+    var documentListObserver: NSKeyValueObservation?
     var workspaceSidebarItem: NSSplitViewItem?
     var workspaceVisibilityObserver: NSKeyValueObservation?
     var workspacePreferences: UserDefaults { viewPreferences }
@@ -487,6 +490,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     private var restoringSession = false
     var externalCheckRunning = false
     var externalCheckPending = false
+    var deferredExternalCheck: DispatchWorkItem?
     var externalBatchHandler: (([ExternalChange]) -> ExternalChoice)?
     var fileMonitoringEnabled = false
     var externalChangeHandler: ((Document, URL, FileChangeCheck.Observation) -> Void)?
@@ -511,6 +515,10 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let savedEdges = viewPreferences.string(forKey: "editorVerticalEdges") ?? ""
         verticalEdges = LineSplitting.parseEdges(savedEdges) ?? []
         wrapsLines = viewPreferences.bool(forKey: "editorWrapsLines")
+        tabs.context = { [weak self] index in
+            guard let self, self.documents.indices.contains(index) else { return nil }
+            return self.documentMenu(self.documents[index].id)
+        }
         tabs.onDropURLs = { [weak self] urls in self?.openDroppedURLs(urls) }
         tabs.onReorder = { [weak self] source, destination in
             self?.moveDocumentTab(from: source, to: destination)
@@ -615,6 +623,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             (editor as? SQLTextView)?.setEditingSelections(selections)
         }
         editor.isEditable = item.readOnly != true
+        refreshDocumentList()
         if matchingText, let lines = item.bookmarks, !lines.isEmpty {
             let count = TextMetrics(editor.string).starts.count
             documents[index].bookmarks.add(lines: Set(lines.filter { $0 >= 0 && $0 < count }))
@@ -880,6 +889,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             let item = NSMenuItem(title: title, action: action, keyEquivalent: String(UnicodeScalar(key)!)); item.keyEquivalentModifierMask = [.command, .option]; em.addItem(item)
         }
         let view = NSMenuItem(); bar.addItem(view); let vm = NSMenu(title: "视图"); view.submenu = vm
+        vm.addItem(withTitle: "文档列表", action: #selector(toggleDocumentList(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "文件夹工作区", action: #selector(toggleWorkspace(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "在工作区定位当前文件", action: #selector(locateFileInWorkspace(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "下一个标签", action: #selector(nextTab(_:)), keyEquivalent: "}")
@@ -994,6 +1004,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard editors.indices.contains(current) else { return }
         (editors[current] as? SQLTextView)?.finishComposition(nil)
         editors[current].isEditable.toggle()
+        refreshDocumentList()
         if documents[current].dirty { scheduleRecovery() }
         updateStatus()
     }
@@ -1017,6 +1028,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             return !view.folding.blocks.isEmpty && view.multipleSelections == nil && !view.hasMarkedText()
         }
         if menuItem.action == #selector(toggleKeepDrafts(_:)) { menuItem.state = keepsDrafts ? .on : .off; return true }
+        if menuItem.action == #selector(toggleDocumentList(_:)) { menuItem.state = documentListItem?.isCollapsed == false ? .on : .off }
         if menuItem.action == #selector(toggleWorkspace(_:)) { menuItem.state = workspaceSidebarItem?.isCollapsed == false ? .on : .off }
         if [#selector(openContainingFolderAsWorkspace(_:)), #selector(locateFileInWorkspace(_:))].contains(menuItem.action) { return documents.indices.contains(current) && documents[current].url != nil }
         if menuItem.action == #selector(sortLines(_:)), editors.indices.contains(current),
@@ -1571,6 +1583,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
                                                name: NSScrollView.willStartLiveScrollNotification, object: scroll)
         if wrapsLines { applyWrap(to: editor) }
         let item = NSTabViewItem(identifier: doc); item.label = doc.title; item.view = scroll; tabs.addTabViewItem(item); tabs.selectTabViewItem(item); window.makeFirstResponder(editor); updateStatus()
+        refreshDocumentList()
     }
     @objc func openDocument(_ sender: Any?) {
         let panel = NSOpenPanel(); panel.allowsMultipleSelection = true
@@ -1821,7 +1834,20 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         return .terminateNow
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
-    func textDidChange(_ notification: Notification) { guard let editor = notification.object as? NSTextView, (editor as? SQLTextView)?.updatingPreview != true, let i = editors.firstIndex(of: editor) else { return }; documents[i].dirty = true; clearSQLHighlight(editor); scheduleSyntax(editor: editor, document: documents[i]); scheduleMetrics(editor: editor, document: documents[i]); editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true; refresh(); scheduleRecovery() }
+    func textDidChange(_ notification: Notification) {
+        guard let editor = notification.object as? NSTextView,
+              (editor as? SQLTextView)?.updatingPreview != true,
+              let i = editors.firstIndex(of: editor) else { return }
+        let doc = documents[i], wasDirty = doc.dirty
+        doc.dirty = true
+        clearSQLHighlight(editor)
+        scheduleSyntax(editor: editor, document: doc)
+        scheduleMetrics(editor: editor, document: doc)
+        editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
+        // Subsequent keystrokes don't change the tab title or the list.
+        if wasDirty { updateStatus() } else { refresh() }
+        scheduleRecovery()
+    }
     func scheduleMetrics(editor: NSTextView, document: Document) {
         document.metricsGeneration += 1; document.metrics = nil
         let generation = document.metricsGeneration, snapshot = editor.string
@@ -1922,10 +1948,13 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if documents.indices.contains(current), documents[current].dirty, recoverySessionLock != nil { scheduleRecovery() }
         if let editor = notification.object as? NSTextView { if (editor as? SQLTextView)?.multipleSelections != nil { clearSQLHighlight(editor) } else { highlightSQL(editor, allowValue: false) } }; updateStatus() }
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        if documentListItem?.isCollapsed == false, documents.indices.contains(current) {
+            documentList?.select(documents[current].id)
+        }
         if recoverySessionLock != nil && documents.contains(where: { $0.dirty }) { scheduleRecovery() }
         if editors.indices.contains(current) { (editors[current] as? SQLTextView)?.scheduleZoomCorrection() }
         for editor in editors { clearSQLHighlight(editor) }; updateStatus(); checkCurrentFileForChanges() }
-    func refresh() { for i in documents.indices { tabs.tabViewItem(at: i).label = documents[i].title }; updateStatus(); updateFileMonitoring() }
+    func refresh() { for i in documents.indices { tabs.tabViewItem(at: i).label = documents[i].title }; updateStatus(); updateFileMonitoring(); refreshDocumentList() }
     func updateStatus() {
         guard documents.indices.contains(current), editors.indices.contains(current) else { return }
         let editor = editors[current], document = documents[current], text = editor.string as NSString, selected = editor.selectedRange()

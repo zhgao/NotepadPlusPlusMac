@@ -29,6 +29,7 @@ import AppKit
         app.window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
                               styleMask: [.titled], backing: .buffered, defer: false)
         app.window.contentView = app.tabs
+        app.window.delegate = app
         app.openFiles([url])
         app.window.makeKeyAndOrderFront(nil)
         wait("window") { app.window.isKeyWindow }
@@ -49,7 +50,15 @@ import AppKit
         defer { watcher.stop() }
         watcher.setFiles([url])
         wait("initial check") { notices == 1 && !app.externalCheckRunning }
+        let other = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 180),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        other.makeKeyAndOrderFront(nil)
+        wait("other window active") { other.isKeyWindow && !app.window.isKeyWindow }
         try Data("other".utf8).write(to: url, options: .atomic)
+        wait("deferred while away") { notices >= 2 && app.externalCheckPending }
+        precondition(changes.isEmpty && !app.externalCheckRunning)
+        other.orderOut(nil)
+        app.window.makeKeyAndOrderFront(nil)
         wait("same-length atomic replacement") { changes == [.modified] }
         try fm.removeItem(at: url)
         wait("delete") { changes == [.modified, .missing] }

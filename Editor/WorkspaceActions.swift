@@ -10,6 +10,7 @@ extension App {
         let content = NSSplitViewItem(viewController: editor); content.minimumThickness = 300
         split.addSplitViewItem(item); split.addSplitViewItem(content)
         workspaceSplit = split; workspaceSidebar = sidebar; workspaceSidebarItem = item
+        installDocumentList(in: split)
         sidebar.onAdd = { [weak self] in self?.openWorkspaceFolder(nil) }
         sidebar.onHide = { [weak self] in self?.setWorkspaceVisible(false) }
         sidebar.onOpen = { [weak self] urls in self?.openDroppedURLs(urls) }

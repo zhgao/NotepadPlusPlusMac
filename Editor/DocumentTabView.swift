@@ -1,6 +1,11 @@
 import AppKit
 
 final class DocumentTabView: NSTabView {
+    var context: ((Int) -> NSMenu?)?
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let item = tabViewItem(at: convert(event.locationInWindow, from: nil)) else { return super.menu(for: event) }
+        return context?(indexOfTabViewItem(item))
+    }
     var onReorder: ((Int, Int) -> Void)?
     var onDropURLs: (([URL]) -> Void)?
     override init(frame frameRect: NSRect) { super.init(frame: frameRect); registerForDraggedTypes([.fileURL]) }

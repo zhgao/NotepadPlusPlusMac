@@ -39,12 +39,33 @@ extension App {
 
     func checkCurrentFileForChanges() { checkOpenFilesForChanges(currentOnly: true) }
 
+    // Keep a full recheck pending when focus changes during a read. A window
+    // can regain key status before its modal session has finished unwinding.
+    private func deferUntilForeground() {
+        externalCheckPending = true
+        guard deferredExternalCheck == nil else { return }
+        let retry = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.deferredExternalCheck = nil
+            // An inactive window is resumed by windowDidBecomeKey or
+            // applicationDidBecomeActive. Never poll disk in the background.
+            guard self.externalCheckPending, self.window?.isKeyWindow == true else { return }
+            self.checkOpenFilesForChanges()
+        }
+        deferredExternalCheck = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: retry)
+    }
+
     func checkOpenFilesForChanges(currentOnly: Bool = false) {
-        guard window?.isKeyWindow == true, NSApp.modalWindow == nil else { return }
+        guard window?.isKeyWindow == true, NSApp.modalWindow == nil else { deferUntilForeground(); return }
         guard !externalCheckRunning else { externalCheckPending = true; return }
+        let onlyCurrent = currentOnly && !externalCheckPending
+        deferredExternalCheck?.cancel()
+        deferredExternalCheck = nil
+        externalCheckPending = false
         let selected = current
         let inputs = documents.enumerated().compactMap { index, doc -> (UUID, URL, Data)? in
-            guard !currentOnly || index == selected, let url = doc.url, let snapshot = doc.diskSnapshot else { return nil }
+            guard !onlyCurrent || index == selected, let url = doc.url, let snapshot = doc.diskSnapshot else { return nil }
             return (doc.id, url, snapshot)
         }
         guard !inputs.isEmpty else { return }
@@ -71,7 +92,11 @@ extension App {
     }
 
     private func handleChanges(_ results: [ExternalChange]) {
-        guard window?.isKeyWindow == true, NSApp.modalWindow == nil else { finishChecking(); return }
+        guard window?.isKeyWindow == true, NSApp.modalWindow == nil else {
+            externalCheckRunning = false
+            deferUntilForeground()
+            return
+        }
         let changes = results.filter { change in
             guard let index = indexForChange(change) else { return false }
             let doc = documents[index]
