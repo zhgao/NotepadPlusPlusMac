@@ -34,6 +34,7 @@ extension SyntaxHighlighter {
             }
             return n
         }
+        var swiftRegex = SwiftRegexScanner(units)
         let js = language == .javascript
         let open: UInt16 = js ? 123 : 40, close: UInt16 = js ? 125 : 41
         var expectsExpression = true
@@ -181,6 +182,12 @@ extension SyntaxHighlighter {
             }
             if language == .swift { while at(i) == 35 { i += 1 } }
             let hashes = i - start, quote = at(i)
+            if language == .swift, quote == 47,
+               let end = swiftRegex.end(slash: i, hashes: hashes, tokens: tokens) {
+                i = end
+                emit(start, .string)
+                continue
+            }
             guard quote == 34 || (quote == 39 && language == .cpp) else {
                 if hashes == 0 { i += 1 }
                 continue

@@ -67,7 +67,9 @@ UTF-8 BOM 和 UTF-16 的字节序会在保存时保留；文件在外部被修�
 
 2026-12-16 本机局部性能测试使用优化编译，样例为重复的含中文和表情的 SQL 行，采用 CRLF。六万行文档完成排版并建立索引后，接近末尾的 300 点高行号栏离屏重绘，五次测量的中位耗时由 10.50 ms 降至 0.25 ms。另用一百万行独立测试索引构建，单次耗时由约 85 ms 降至 46 ms，测试进程峰值常驻内存由约 95 MiB 降至 53 MiB。实际打开文件、首次排版和整窗滚动仍需单独评估。
 
-SQL 着色与列值关联共享字符串、带引号的标识符和注释识别规则，支持 PostgreSQL 美元引号、Oracle 替代引号、SQL Server 临时表和嵌套块注释。Swift 支持嵌套注释、带井号的单行及多行原始字符串。C++ 支持自定义分隔符的原始字符串。括号匹配和折叠会忽略这些字符串与注释内部的括号。SQL 方言按上下文推断，井号注释和临时表可能存在歧义。Swift 字符串内的插值表达式会单独着色，支持嵌套字符串、表达式内注释、原始字符串的井号匹配和多行插值。插值括号可以配对跳转，多行字符串与内部表达式可分别折叠。Windows 版[把 Swift 映射到 C++ 词法分析器](https://github.com/notepad-plus-plus/notepad-plus-plus/blob/master/PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp#L1857)，Mac 版按 Swift 分隔符处理。Swift 正则字面量仍需完善。
+SQL 着色与列值关联共享字符串、带引号的标识符和注释识别规则，支持 PostgreSQL 美元引号、Oracle 替代引号、SQL Server 临时表和嵌套块注释。Swift 支持嵌套注释、带井号的单行及多行原始字符串。C++ 支持自定义分隔符的原始字符串。括号匹配和折叠会忽略这些字符串与注释内部的括号。SQL 方言按上下文推断，井号注释和临时表可能存在歧义。Swift 字符串内的插值表达式会单独着色，支持嵌套字符串、表达式内注释、原始字符串的井号匹配和多行插值。插值括号可以配对跳转，多行字符串与内部表达式可分别折叠。Windows 版[把 Swift 映射到 C++ 词法分析器](https://github.com/notepad-plus-plus/notepad-plus-plus/blob/master/PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp#L1857)，Mac 版按 Swift 分隔符处理。
+
+Swift 正则字面量按字符串颜色显示，支持普通 `/…/`、带井号的 `#/…/#`、多重井号和多行形式。字符串插值内也能识别正则。括号跳转和折叠会忽略模式里的括号、注释符和关键字。多行正则可以单独折叠，未写结束分隔符时会继续解析后面的代码。参考 [Swift SE-0354](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0354-regex-literals.md)。裸斜杠结合表达式位置、空格和未配对右括号判断。复杂自定义运算符仍可能有歧义，编辑器不验证正则语法。
 
 JavaScript 的反引号模板支持多行文本、转义、嵌套模板和标签模板。模板内的 `${…}` 表达式单独着色，花括号可以双向跳转，多行模板和内部代码可以分层折叠。扫描时会跳过引号、注释及常见正则表达式内的花括号。正则与除法根据前一个词或符号区分，控制语句右括号后直接写正则等场景仍可能误判。
 
