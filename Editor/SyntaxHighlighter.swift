@@ -21,7 +21,12 @@ enum SyntaxLanguage: String, CaseIterable {
 
 enum SyntaxHighlighter {
     enum Kind { case comment, string, number, keyword }
-    struct Token { let range: NSRange; let kind: Kind }
+    struct Token {
+        let range: NSRange
+        let kind: Kind
+        // String fragments after an interpolation share the outer fold start.
+        var literalStart: Int? = nil
+    }
     private static let words: [SyntaxLanguage: Set<String>] = [
         .sql: Set("SELECT FROM WHERE INSERT TOP PERCENT INTO VALUES OUTPUT INSERTED DELETED UPDATE SET DELETE CREATE ALTER DROP TABLE JOIN LEFT RIGHT INNER OUTER ON AS AND OR NOT NULL IS IN EXISTS LIKE BETWEEN ORDER BY GROUP HAVING LIMIT OFFSET UNION ALL DISTINCT CASE WHEN THEN ELSE END PRIMARY KEY FOREIGN REFERENCES DEFAULT INDEX VIEW WITH RECURSIVE TRANSACTION COMMIT ROLLBACK TRUE FALSE".split(separator: " ").map(String.init)),
         .python: Set("False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case".split(separator: " ").map(String.init)),

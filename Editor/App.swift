@@ -31,6 +31,7 @@ final class SQLTextView: NSTextView {
     private let documentUndoManager = UndoManager()
     override var undoManager: UndoManager? { documentUndoManager }
     let folding = FoldLayout()
+    var zoomAnchor: (state: SavedViewport, selection: NSRange, revision: Int?)?
     var pendingViewport: (state: SavedViewport, legacyY: Double?, language: SyntaxLanguage, selection: NSRange, follow: Bool)?
     var onViewportChange: (() -> Void)?
     // Avoid touching temporary attributes across the entire buffer when none were applied.
@@ -1188,13 +1189,15 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         viewPreferences.set(Double(editorFontSize), forKey: "editorFontSize")
         for (index, editor) in editors.enumerated() {
             let view = editor as? SQLTextView
+            view?.zoomAnchor = nil
             let before = view?.captureViewport()
             let y = editor.enclosingScrollView?.contentView.bounds.minY
             editor.font = .monospacedSystemFont(ofSize: editorFontSize, weight: .regular)
             applyIndentationStyle(to: editor)
             if documents.indices.contains(index) { updateRuler(editor: editor, document: documents[index]) }
-            if let before, view?.composition == nil {
-                view?.scrollToSnapshot(before, legacyY: y.map { Double($0) })
+            if let before, let view, view.composition == nil {
+                view.scrollToSnapshot(before, legacyY: y.map { Double($0) })
+                view.zoomAnchor = (before, view.selectedRange(), view.multiRevision?())
             }
         }
     }
@@ -1534,6 +1537,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.layoutManager?.delegate = editor.folding
         editor.textStorage?.delegate = editor.folding
         editor.folding.onCharactersChanged = { [weak editor, weak doc] range, delta in
+            editor?.zoomAnchor = nil
             editor?.pendingViewport = nil
             (editor?.enclosingScrollView?.verticalRulerView as? LineRuler)?.charactersChanged(in: range, delta: delta)
             doc?.metrics = nil
@@ -1905,6 +1909,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if let editor = notification.object as? NSTextView { if (editor as? SQLTextView)?.multipleSelections != nil { clearSQLHighlight(editor) } else { highlightSQL(editor, allowValue: false) } }; updateStatus() }
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         if recoverySessionLock != nil && documents.contains(where: { $0.dirty }) { scheduleRecovery() }
+        if editors.indices.contains(current) { (editors[current] as? SQLTextView)?.scheduleZoomCorrection() }
         for editor in editors { clearSQLHighlight(editor) }; updateStatus(); checkCurrentFileForChanges() }
     func refresh() { for i in documents.indices { tabs.tabViewItem(at: i).label = documents[i].title }; updateStatus(); updateFileMonitoring() }
     func updateStatus() {

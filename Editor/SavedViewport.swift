@@ -14,9 +14,12 @@ struct SavedViewport: Codable, Equatable {
 extension SQLTextView {
     // Layout and ruler changes also move the clip origin. Only explicit
     // scrolling or navigation should supersede a pending reading position.
-    @objc func userScrolled(_ notification: Notification) { pendingViewport?.follow = false }
+    @objc func userScrolled(_ notification: Notification) { zoomAnchor = nil; pendingViewport?.follow = false }
 
-    @objc func viewportChanged(_ notification: Notification) { onViewportChange?() }
+    @objc func viewportChanged(_ notification: Notification) {
+        scheduleZoomCorrection()
+        onViewportChange?()
+    }
 
     func captureViewport() -> SavedViewport? {
         guard let scroll = enclosingScrollView, let manager = layoutManager,
@@ -48,6 +51,27 @@ extension SQLTextView {
             break
         }
         return state
+    }
+
+    // Ruler tiling can move a clip again after the zoom scroll. Wait for
+    // the clip notification or tab activation, not a fixed layout delay.
+    func scheduleZoomCorrection() {
+        guard zoomAnchor != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil, let pending = self.zoomAnchor else { return }
+            guard let anchor = pending.state.character, let fraction = pending.state.fraction,
+                  self.multiRevision?() == pending.revision, self.selectedRange() == pending.selection,
+                  self.composition == nil, let visible = self.captureViewport(),
+                  visible.character == anchor, let actual = visible.fraction,
+                  let manager = self.layoutManager, anchor < (self.textStorage?.length ?? 0) else { self.zoomAnchor = nil; return }
+            let glyph = manager.glyphIndexForCharacter(at: anchor)
+            let height = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).height
+            guard abs(actual - fraction) * height >= 1 else { return }
+            self.zoomAnchor = nil
+            var corrected = visible
+            corrected.fraction = fraction
+            self.scrollToSnapshot(corrected, legacyY: nil)
+        }
     }
 
     func restoreViewport(_ state: SavedViewport?, legacyY: Double?, language: SyntaxLanguage) {

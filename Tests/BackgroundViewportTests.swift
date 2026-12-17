@@ -51,8 +51,8 @@ import AppKit
             let rect = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
             let top = view.visibleRect.minY - view.textContainerOrigin.y
             precondition(rect.minY <= top && top < rect.maxY)
-            precondition(abs(top - rect.minY - rect.height * 0.25) < 1)
-            precondition(view.selectedRange().location == 0)
+            precondition(abs(top - rect.minY - rect.height * 0.25) < 1, "tab \(i), top \(top), rect \(rect), scale \(app.window.backingScaleFactor)")
+            precondition(view.selectedRange().location == 0, "tab \(i), expected caret 0, found \(view.selectedRange()), font \(String(describing: view.font?.pointSize))")
         }
         for i in [0, 2, 1, 0] { verify(i) }
         app.window.setContentSize(NSSize(width: 730, height: 480))
@@ -72,6 +72,12 @@ import AppKit
         }
         precondition(recovered?.documents.count == 2 && recovered?.documents.last?.viewport?.character == offsets[2])
         for i in [2, 1, 0] { verify(i) }
+        let active = app.editors[0] as! SQLTextView
+        let scroll = active.enclosingScrollView!
+        active.zoomAnchor = (active.captureViewport()!, active.selectedRange(), active.multiRevision?())
+        active.scheduleZoomCorrection()
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        precondition(active.zoomAnchor == nil)
         precondition(app.applicationShouldTerminate(application) == .terminateNow)
         let saved = try JSONDecoder().decode(SavedSession.self, from: Data(contentsOf: root.appendingPathComponent("session.json")))
         precondition(saved.items.map { $0.viewport?.character } == offsets.map(Optional.some))

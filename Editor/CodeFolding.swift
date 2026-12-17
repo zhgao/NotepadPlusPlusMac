@@ -17,7 +17,7 @@ struct FoldBlock {
         }
         for token in tokens where token.kind == .comment || token.kind == .string {
             let a = token.range.location, b = NSMaxRange(token.range)
-            record(metrics.lineNumber(at: a) - 1, metrics.lineNumber(at: b - 1) - 1)
+            record(metrics.lineNumber(at: token.literalStart ?? a) - 1, metrics.lineNumber(at: b - 1) - 1)
             for i in a..<b where units[i] != 10 && units[i] != 13 { units[i] = token.kind == .comment ? 32 : 95 }
         }
         var stack: [(UInt16, Int)] = []
