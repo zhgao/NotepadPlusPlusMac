@@ -490,7 +490,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var externalBatchHandler: (([ExternalChange]) -> ExternalChoice)?
     var fileMonitoringEnabled = false
     var externalChangeHandler: ((Document, URL, FileChangeCheck.Observation) -> Void)?
-    private lazy var fileWatcher = FileSystemWatcher { [weak self] in
+    private lazy var fileWatcher = FileSystemWatcher(auditInterval: .seconds(2)) { [weak self] in
         DispatchQueue.main.async { [weak self] in self?.checkOpenFilesForChanges() }
     }
     private let viewPreferences: UserDefaults

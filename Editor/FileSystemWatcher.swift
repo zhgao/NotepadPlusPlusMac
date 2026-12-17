@@ -1,6 +1,30 @@
 import Foundation
 import Darwin
 
+// Metadata is only a reason to recheck. AppKit still compares file contents
+// against the document snapshot before offering a reload.
+struct FileStamp: Equatable {
+    let device: dev_t
+    let inode: ino_t
+    let size: off_t
+    let modifiedSeconds: Int
+    let modifiedNanoseconds: Int
+    let changedSeconds: Int
+    let changedNanoseconds: Int
+
+    init?(_ path: String) {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        device = info.st_dev
+        inode = info.st_ino
+        size = info.st_size
+        modifiedSeconds = info.st_mtimespec.tv_sec
+        modifiedNanoseconds = info.st_mtimespec.tv_nsec
+        changedSeconds = info.st_ctimespec.tv_sec
+        changedNanoseconds = info.st_ctimespec.tv_nsec
+    }
+}
+
 // Queue-confined vnode watches. Directory watches reconnect file watches after atomic replacement.
 final class FileSystemWatcher {
     private struct Identity: Equatable { let device: dev_t; let inode: ino_t }
@@ -13,7 +37,16 @@ final class FileSystemWatcher {
     private var burstDeadline: DispatchTime?
     private var generation = 0
     private let onChange: () -> Void
-    init(onChange: @escaping () -> Void) {
+    private let openWatch: (String) -> Int32
+    private let auditInterval: DispatchTimeInterval?
+    private var audit: DispatchSourceTimer?
+    private var stamps: [String: FileStamp] = [:]
+
+    init(auditInterval: DispatchTimeInterval? = nil,
+         openWatch: @escaping (String) -> Int32 = { open($0, O_EVTONLY | O_CLOEXEC) },
+         onChange: @escaping () -> Void) {
+        self.openWatch = openWatch
+        self.auditInterval = auditInterval
         self.onChange = onChange
         queue.setSpecific(key: queueKey, value: 1)
     }
@@ -23,6 +56,7 @@ final class FileSystemWatcher {
             guard let self, self.files != paths else { return }
             self.generation += 1; self.pending?.cancel(); self.pending = nil; self.burstDeadline = nil
             self.files = paths
+            self.configureAudit()
             self.reconcile()
             if !paths.isEmpty { self.onChange() }
         }
@@ -32,7 +66,35 @@ final class FileSystemWatcher {
         else { queue.sync { stopOnQueue() } }
     }
     deinit { stop() }
+    private func snapshot() -> [String: FileStamp] {
+        var current = [String: FileStamp]()
+        for path in files { current[path] = FileStamp(path) }
+        return current
+    }
+
+    // A parent notification can be lost during watch replacement, and
+    // descriptor exhaustion can prevent both file and parent registration.
+    private func configureAudit() {
+        audit?.cancel()
+        audit = nil
+        stamps.removeAll()
+        guard let interval = auditInterval, !files.isEmpty else { return }
+        stamps = snapshot()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let run = generation
+        timer.setEventHandler { [weak self] in
+            guard let self, self.generation == run, self.pending == nil else { return }
+            if self.snapshot() != self.stamps { self.scheduleChange() }
+        }
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(100))
+        audit = timer
+        timer.resume()
+    }
+
     private func stopOnQueue() {
+        audit?.cancel()
+        audit = nil
+        stamps.removeAll()
         generation += 1; pending?.cancel(); pending = nil; burstDeadline = nil; files = []
         for watch in watches.values { watch.source.cancel() }
         watches.removeAll()
@@ -68,7 +130,7 @@ final class FileSystemWatcher {
             }
         }
         for path in desired where watches[path] == nil {
-            let descriptor = open(path, O_EVTONLY | O_CLOEXEC)
+            let descriptor = openWatch(path)
             guard descriptor >= 0 else { continue }
             var info = stat()
             guard fstat(descriptor, &info) == 0 else { close(descriptor); continue }
@@ -88,6 +150,7 @@ final class FileSystemWatcher {
             guard let self, self.generation == run, !self.files.isEmpty else { return }
             self.pending = nil
             self.burstDeadline = nil
+            if self.audit != nil { self.stamps = self.snapshot() }
             self.reconcile()
             self.onChange()
         }

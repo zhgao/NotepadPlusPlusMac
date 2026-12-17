@@ -4,17 +4,9 @@ import Darwin
 // Directory identity and timestamps filter neighbour-only events from the
 // parent watches used to reconnect roots after deletion or replacement.
 final class WorkspaceDirectoryMonitor {
-    private struct Stamp: Equatable {
-        let device: dev_t
-        let inode: ino_t
-        let modifiedSeconds: Int
-        let modifiedNanoseconds: Int
-        let changedSeconds: Int
-        let changedNanoseconds: Int
-    }
     private let queue = DispatchQueue(label: "notepadmac.workspace-monitor", qos: .utility)
     private var urls: [URL] = []
-    private var previous: [String: Stamp] = [:]
+    private var previous: [String: FileStamp] = [:]
     private let onChange: () -> Void
     private lazy var watcher = FileSystemWatcher { [weak self] in
         self?.queue.async { [weak self] in self?.check() }
@@ -35,16 +27,9 @@ final class WorkspaceDirectoryMonitor {
             if retainedChanged { self.onChange() }
         }
     }
-    private func stamps() -> [String: Stamp] {
-        var result: [String: Stamp] = [:]
-        for url in urls {
-            var info = stat()
-            if stat(url.path, &info) == 0 {
-                result[url.path] = Stamp(device: info.st_dev, inode: info.st_ino,
-                    modifiedSeconds: info.st_mtimespec.tv_sec, modifiedNanoseconds: info.st_mtimespec.tv_nsec,
-                    changedSeconds: info.st_ctimespec.tv_sec, changedNanoseconds: info.st_ctimespec.tv_nsec)
-            }
-        }
+    private func stamps() -> [String: FileStamp] {
+        var result: [String: FileStamp] = [:]
+        for url in urls { result[url.path] = FileStamp(url.path) }
         return result
     }
     private func check() {
