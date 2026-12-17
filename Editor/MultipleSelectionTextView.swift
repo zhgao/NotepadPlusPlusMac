@@ -20,6 +20,7 @@ extension SQLTextView {
         let resolved = MultiSelection.retargetColumns(string, selections: selections, tabWidth: multiIndentation?().width ?? 4, metrics: multiMetrics?())
         guard let normalized = MultiSelection.normalize(resolved, length: (string as NSString).length), let first = normalized.first else { return }
         guard normalized.count <= 1_000 else { onMultipleStatus?("多选区暂支持最多 1000 处，请缩小范围"); return }
+        keyboardRectangle = nil
         columnSelectionAnchor = nil
         updatingMultipleSelections = true
         multipleSelections = normalized.count > 1 || normalized.contains(where: { $0.prefix > 0 || $0.suffix > 0 || $0.columns != nil || $0.anchor != nil || $0.head != nil || $0.preferredColumn != nil }) ? normalized : nil
@@ -92,6 +93,17 @@ extension SQLTextView {
         if let first = selections.first { scrollRangeToVisible(first.range) }
         return true
     }
+    // A rectangle can start inside text and continue beyond the physical EOL.
+    // Draw the same trailing cells that rectangular copy pads with spaces.
+    func trailingVirtualCells(_ selection: MultiSelection.Selection) -> Int {
+        guard let columns = selection.columns, !columns.isEmpty else { return 0 }
+        if selection.range.length == 0 { return columns.count }
+        let text = string as NSString, end = NSMaxRange(selection.range)
+        guard end == text.length || (end < text.length && [10, 13].contains(text.character(at: end))) else { return 0 }
+        let start = text.lineRange(for: NSRange(location: selection.range.location, length: 0)).location
+        let body = text.substring(with: NSRange(location: start, length: end - start))
+        return max(0, columns.upperBound - DisplayColumns.count(body, tabWidth: multiIndentation?().width ?? 4))
+    }
     func drawAdditionalSelections() {
         guard let selections = multipleSelections, let layout = layoutManager, let container = textContainer else { return }
         let visibleGlyphs = layout.glyphRange(forBoundingRect: visibleRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y), in: container)
@@ -105,7 +117,8 @@ extension SQLTextView {
                 if columns.isEmpty { insertionPointColor.setFill(); NSRect(x: x, y: rect.minY, width: 1.5, height: rect.height).fill() }
                 else {
                     let end = caretRectangle(at: NSMaxRange(selection.range))?.minX ?? x
-                    let width = selection.range.length == 0 ? CGFloat(columns.count) * space : max(1, end - CGFloat(selection.suffix) * space - x)
+                    let physical = selection.range.length == 0 ? 0 : max(1, end - CGFloat(selection.suffix) * space - x)
+                    let width = physical + CGFloat(trailingVirtualCells(selection)) * space
                     NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35).setFill(); NSRect(x: x, y: rect.minY, width: width, height: rect.height).fill()
                 }
             } else if selection.range.length == 0 {

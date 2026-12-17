@@ -36,6 +36,7 @@ final class SQLTextView: NSTextView {
     var onMultiSelectionChanged: (() -> Void)?
     var onUnsupportedMultipleCommand: (() -> Void)?
     var onMultipleStatus: ((String) -> Void)?
+    var keyboardRectangle: (anchorLine: Int, anchorColumn: Int, line: Int, column: Int)?
     var columnSelectionAnchor: (text: String, position: Int)?
     var multiMetrics: (() -> TextMetrics?)?
     var multiRevision: (() -> Int)?
@@ -50,21 +51,21 @@ final class SQLTextView: NSTextView {
     override func setSelectedRange(_ charRange: NSRange) {
         revealFold(charRange)
         let cleared = !updatingMultipleSelections && multipleSelections != nil
-        if !updatingMultipleSelections { multipleSelections = nil; needsDisplay = true }
+        if !updatingMultipleSelections { keyboardRectangle = nil; multipleSelections = nil; needsDisplay = true }
         super.setSelectedRange(charRange)
         if cleared { onMultiSelectionChanged?() }
     }
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         if !folding.hidden.isEmpty { for range in ranges { revealFold(range.rangeValue) } }
         if !updatingMultipleSelections && ranges.count > 1 { setEditingSelections(ranges.map { MultiSelection.Selection($0.rangeValue) }); return }
-        if !updatingMultipleSelections { multipleSelections = nil; needsDisplay = true }
+        if !updatingMultipleSelections { keyboardRectangle = nil; multipleSelections = nil; needsDisplay = true }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
     }
     override func draw(_ dirtyRect: NSRect) { super.draw(dirtyRect); drawAdditionalSelections() }
     override func didChangeText() {
         if folding.needsRelayout { setFolds(folding.collapsed) }
         columnSelectionAnchor = nil
-        if !updatingMultipleSelections { multipleSelections = nil; needsDisplay = true }
+        if !updatingMultipleSelections { keyboardRectangle = nil; multipleSelections = nil; needsDisplay = true }
         super.didChangeText()
     }
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
@@ -787,6 +788,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         multiple.addItem(withTitle: "选中所有相同文本", action: #selector(selectAllOccurrences(_:)), keyEquivalent: "")
         multiple.addItem(withTitle: "清除附加选区", action: #selector(clearAdditionalSelections(_:)), keyEquivalent: "")
         let column = multiple.addItem(withTitle: "开始/结束列选区", action: #selector(toggleColumnSelection(_:)), keyEquivalent: "c"); column.keyEquivalentModifierMask = [.option, .command]
+        addRectangleCommands(to: multiple)
         let help = NSMenuItem(title: "⌘ 单击添加光标；⌥ 拖动选择矩形", action: nil, keyEquivalent: ""); help.isEnabled = false; multiple.addItem(help)
         em.addItem(withTitle: "跳转到匹配括号", action: #selector(goToMatchingBracket(_:)), keyEquivalent: "b")
         em.addItem(withTitle: "跳转到行…", action: #selector(goToLine(_:)), keyEquivalent: "l")
@@ -935,6 +937,10 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(extendRectangle(_:)) {
+            guard editors.indices.contains(current), let editor = editors[current] as? SQLTextView else { return false }
+            return editor.canExtendRectangle
+        }
         if menuItem.action == #selector(cancelOpening(_:)) { return fileOpening.active != nil }
         if menuItem.action == #selector(changeFold(_:)) {
             guard editors.indices.contains(current), let view = editors[current] as? SQLTextView else { return false }
