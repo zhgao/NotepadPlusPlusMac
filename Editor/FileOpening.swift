@@ -20,6 +20,7 @@ struct PreparedFile {
 final class FileOpening {
     final class Request {
         let url: URL
+        var sessionJob: ((Request) -> Void)?
         let preferred: TextFileCodec.Format?
         let opened: ((Int) -> Void)?
         init(_ url: URL, _ preferred: TextFileCodec.Format?, _ opened: ((Int) -> Void)?) {
@@ -45,9 +46,10 @@ extension App {
         processFileQueue()
     }
 
-    private func processFileQueue() {
+    func processFileQueue() {
         while fileOpening.active == nil, let request = fileOpening.queue.popFirst() {
             fileOpening.active = request
+            if let job = request.sessionJob { job(request); return }
             let url = request.url
             do {
                 guard url.isFileURL else { throw NSError(domain: "NoteMac", code: 3, userInfo: [NSLocalizedDescriptionKey: "只支持打开本地文件。"]) }

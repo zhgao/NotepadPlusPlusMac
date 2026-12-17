@@ -611,7 +611,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             if unavailable > 0 { let alert = NSAlert(); alert.messageText = "部分上次打开的文件无法恢复"; alert.informativeText = "\(unavailable) 个文件已移动、不可读或编码无法识别。其他文件已恢复；本次不会覆盖上次的会话列表。"; alert.runModal(); sessionStore = nil }
         } catch { let alert = NSAlert(error: error); alert.informativeText = "无法读取上次会话，现有会话记录未被修改。\n\(error.localizedDescription)"; alert.runModal(); sessionStore = nil }
     }
-    private func restoreEditorState(_ item: SavedSession.Item, at index: Int, matchingText: Bool) {
+    func restoreEditorState(_ item: SavedSession.Item, at index: Int, matchingText: Bool) {
         let editor = editors[index], text = editor.string as NSString
         let cursor = min(max(0, item.cursor), text.length)
         let start = cursor < text.length ? text.rangeOfComposedCharacterSequence(at: cursor).location : cursor
@@ -638,8 +638,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         viewPreferences.set(!keepsDrafts, forKey: "keepDraftsOnQuit")
     }
     var sessionSaveError: ((Error) -> Void)?
-    private func saveSession(includingDrafts: Bool) -> Bool {
-        guard let sessionStore else { return false }
+    func sessionSnapshot(includingDrafts: Bool) -> SavedSession {
         let items = documents.indices.compactMap { i -> SavedSession.Item? in
             let doc = documents[i], editor = editors[i], range = (editor as? SQLTextView)?.committedSelection ?? editor.selectedRange()
             guard includingDrafts || doc.url != nil else { return nil }
@@ -657,6 +656,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let selected = documents.indices.contains(current) ? documents[current].url?.path : nil
         var session = SavedSession(version: includingDrafts ? 2 : 1, items: items, selectedPath: selected)
         if includingDrafts { session.selectedIndex = current }
+        return session
+    }
+    private func saveSession(includingDrafts: Bool) -> Bool {
+        guard let sessionStore else { return false }
+        let session = sessionSnapshot(includingDrafts: includingDrafts)
         do { try sessionStore.save(session); return true }
         catch {
             if let sessionSaveError { sessionSaveError(error) }
@@ -803,6 +807,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         appMenu.addItem(withTitle: "退出 Notepad++Mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = NSMenuItem(); bar.addItem(file); let menu = NSMenu(title: "文件"); file.submenu = menu
         for (title, action, key) in [("新建", #selector(newDocument(_:)), "n"), ("打开…", #selector(openDocument(_:)), "o"), ("保存", #selector(saveDocument(_:)), "s"), ("全部保存", #selector(saveAll(_:)), ""), ("另存为…", #selector(saveAs(_:)), "S"), ("关闭标签", #selector(closeTab(_:)), "w")] { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        menu.addItem(withTitle: "加载会话…", action: #selector(loadSessionFile(_:)), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "保存会话…", action: #selector(saveSessionFile(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "取消打开待处理文件", action: #selector(cancelOpening(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "打开文件夹为工作区…", action: #selector(openWorkspaceFolder(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "打开所在文件夹为工作区", action: #selector(openContainingFolderAsWorkspace(_:)), keyEquivalent: "")
@@ -1022,6 +1028,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             guard editors.indices.contains(current), let editor = editors[current] as? SQLTextView else { return false }
             return editor.canExtendRectangle
         }
+        if menuItem.action == #selector(saveSessionFile(_:)) { return documents.contains { $0.url != nil } }
         if menuItem.action == #selector(cancelOpening(_:)) { return fileOpening.active != nil }
         if menuItem.action == #selector(changeFold(_:)) {
             guard editors.indices.contains(current), let view = editors[current] as? SQLTextView else { return false }
