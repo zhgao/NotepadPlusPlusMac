@@ -1,6 +1,25 @@
 import AppKit
 
 final class SQLTextView: NSTextView {
+    var overwriteMode = false
+    private var pasting = false
+    override func keyDown(with event: NSEvent) {
+        if event.charactersIgnoringModifiers == String(UnicodeScalar(NSInsertFunctionKey)!),
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            if !event.isARepeat { NSApp.sendAction(#selector(App.toggleOverwrite(_:)), to: nil, from: self) }
+            return
+        }
+        super.keyDown(with: event)
+    }
+    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        guard overwriteMode, isEditable, !hasMarkedText() else {
+            super.drawInsertionPoint(in: rect, color: color, turnedOn: flag)
+            return
+        }
+        let width = (" " as NSString).size(withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 13)]).width
+        let underline = NSRect(x: rect.minX, y: isFlipped ? rect.maxY - 2 : rect.minY, width: width, height: 2)
+        super.drawInsertionPoint(in: underline, color: color, turnedOn: flag)
+    }
     var onDropURLs: (([URL]) -> Void)?
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { DocumentTabView.droppedFileURLs(from: sender.draggingPasteboard).isEmpty ? super.draggingEntered(sender) : .copy }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
@@ -79,7 +98,7 @@ final class SQLTextView: NSTextView {
     override func mouseDown(with event: NSEvent) { if handleMultipleMouseDown(event) { return }; super.mouseDown(with: event); if event.clickCount == 2 { onDoubleClick?() } }
     override func setMarkedText(_ value: Any, selectedRange selection: NSRange, replacementRange range: NSRange) {
         guard isEditable else { return }
-        guard !updatingPreview, composition != nil || multipleSelections != nil else {
+        guard !updatingPreview, composition != nil || multipleSelections != nil || overwriteMode else {
             super.setMarkedText(value, selectedRange: selection, replacementRange: range)
             return
         }
@@ -109,6 +128,20 @@ final class SQLTextView: NSTextView {
             finishComposition(acceptsCompositionRange(replacementRange) ? candidate : nil)
             return
         }
+        if overwriteMode, !pasting, !updatingPreview, !hasMarkedText(),
+           replacementRange.location == NSNotFound,
+           let value = (insertString as? NSAttributedString)?.string ?? (insertString as? String),
+           !value.isEmpty, value.rangeOfCharacter(from: .newlines) == nil {
+            guard isEditable else { return }
+            let before = editingSelections
+            let targets = overwriteTargets(for: value, selections: before)
+            if multipleSelections == nil {
+                super.insertText(insertString, replacementRange: targets[0].range)
+            } else if let plan = MultiSelection.replacing(string, selections: targets, values: Array(repeating: value, count: before.count)) {
+                applyMultiple(plan, beforeSelections: before, actionName: "覆盖输入")
+            }
+            return
+        }
         guard let selections = multipleSelections else { super.insertText(insertString, replacementRange: replacementRange); return }
         guard !hasMarkedText(), replacementRange.location == NSNotFound || replacementRange == selectedRange() else { clearAdditionalSelections(); super.insertText(insertString, replacementRange: replacementRange); return }
         let value = (insertString as? NSAttributedString)?.string ?? (insertString as? String)
@@ -126,6 +159,8 @@ final class SQLTextView: NSTextView {
         guard isEditable, hasMultipleSelectedText else { return }; copy(sender); deleteMultiple(backwards: nil)
     }
     override func paste(_ sender: Any?) {
+        pasting = true
+        defer { pasting = false }
         guard multipleSelections != nil else { super.paste(sender); return }
         guard isEditable, let value = NSPasteboard.general.string(forType: .string) else { return }; pasteMultipleText(value)
     }
@@ -388,6 +423,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var editors: [NSTextView] = []
     let fileOpening = FileOpening()
     let status = NSTextField(labelWithString: "")
+    let typingModeButton = NSButton(title: "INS", target: nil, action: #selector(toggleOverwrite(_:)))
     var autoIndentEnabled = true
     var appearanceSetting: EditorAppearance = .system
     var showsWhitespace = false
@@ -499,10 +535,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         stack.addArrangedSubview(workspaceBody)
         status.font = .systemFont(ofSize: 11); status.textColor = .secondaryLabelColor
         status.alignment = .left
-        stack.addArrangedSubview(status)
+        let statusRow = makeStatusRow()
+        stack.addArrangedSubview(statusRow)
         window.contentView = stack
         workspaceBody.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        status.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -16).isActive = true
+        statusRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -16).isActive = true
         newDocument(nil)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -769,6 +806,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         em.addItem(withTitle: "重做", action: #selector(redoEditing(_:)), keyEquivalent: "Z")
         em.addItem(.separator())
         for (title, action, key) in [("剪切", #selector(NSText.cut(_:)), "x"), ("复制", #selector(NSText.copy(_:)), "c"), ("粘贴", #selector(NSText.paste(_:)), "v"), ("全选", #selector(NSText.selectAll(_:)), "a")] { em.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        em.addItem(withTitle: "覆盖输入模式", action: #selector(toggleOverwrite(_:)), keyEquivalent: "")
         em.addItem(withTitle: "查找与替换", action: #selector(showFind(_:)), keyEquivalent: "f")
         em.addItem(withTitle: "高级查找与正则替换…", action: #selector(showAdvancedFind(_:)), keyEquivalent: "h")
         em.addItem(withTitle: "在文件夹中查找…", action: #selector(showFilesSearch(_:)), keyEquivalent: "F")
@@ -937,6 +975,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleOverwrite(_:)) {
+            guard editors.indices.contains(current), let view = editors[current] as? SQLTextView else { return false }
+            menuItem.state = view.overwriteMode ? .on : .off
+            return view.isEditable && !view.hasMarkedText()
+        }
         if menuItem.action == #selector(extendRectangle(_:)) {
             guard editors.indices.contains(current), let editor = editors[current] as? SQLTextView else { return false }
             return editor.canExtendRectangle
@@ -1854,14 +1897,17 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let selectionMode = selections.map { "    多选区：\($0.count)" } ?? ""
         let encodingLabel = TextFileCodec.label(document.format) + (document.encodingWarning == nil ? "" : " ⚠ 核对编码")
         status.toolTip = document.encodingWarning
-        let mode = (editor.isEditable ? "INS" : "只读") + selectionMode
+        let overwriting = (editor as? SQLTextView)?.overwriteMode == true
+        typingModeButton.title = editor.isEditable ? (overwriting ? "OVR" : "INS") : "只读"
+        typingModeButton.isEnabled = editor.isEditable && !editor.hasMarkedText()
+        typingModeButton.toolTip = editor.isEditable ? (overwriting ? "覆盖输入，点击切换到插入模式" : "插入模式，点击切换到覆盖输入") : "当前标签只读"
         let opening = fileOpening.active.map { " 正在打开 " + $0.url.lastPathComponent + "  |" } ?? ""
         guard let metrics = document.metrics, metrics.length == text.length else {
-            status.stringValue = opening + "  \(document.language.rawValue)       |       长度：\(text.length)    行列统计中…       |       \(encodingLabel)       |       \(mode)"
+            status.stringValue = opening + "  \(document.language.rawValue)       |       长度：\(text.length)    行列统计中…       |       \(encodingLabel)\(selectionMode)"
             return
         }
         let pos = metrics.position(in: text, offset: selected.location)
-        status.stringValue = opening + "  \(document.language.rawValue)       |       长度：\(text.length)    行数：\(metrics.starts.count)       |       行：\(pos.line)    列：\(pos.column)    选中：\(selected.length)       |       \(metrics.lineEnding)       |       \(encodingLabel)       |       \(mode)"
+        status.stringValue = opening + "  \(document.language.rawValue)       |       长度：\(text.length)    行数：\(metrics.starts.count)       |       行：\(pos.line)    列：\(pos.column)    选中：\(selected.length)       |       \(metrics.lineEnding)       |       \(encodingLabel)\(selectionMode)"
     }
 }
 

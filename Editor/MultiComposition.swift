@@ -26,7 +26,8 @@ extension SQLTextView {
     }
 
     func beginComposition() {
-        guard let selections = multipleSelections, let storage = textStorage else { return }
+        guard let storage = textStorage else { return }
+        let selections = editingSelections
         let primary = selectedRange()
         composition = Composition(original: string, selections: selections, primary: primary,
                                   replaced: storage.attributedSubstring(from: primary), preview: string)
@@ -48,7 +49,7 @@ extension SQLTextView {
         guard valid, string.utf16.elementsEqual(state.original.utf16) else { return }
         setEditingSelections(state.selections)
         if let candidate, !candidate.isEmpty, isEditable {
-            replaceMultiple(Array(repeating: candidate, count: state.selections.count))
+            insertText(candidate, replacementRange: NSRange(location: NSNotFound, length: 0))
         }
     }
 

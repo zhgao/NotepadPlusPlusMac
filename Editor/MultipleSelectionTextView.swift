@@ -109,12 +109,20 @@ extension SQLTextView {
         let visibleGlyphs = layout.glyphRange(forBoundingRect: visibleRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y), in: container)
         let visibleCharacters = layout.characterRange(forGlyphRange: visibleGlyphs, actualGlyphRange: nil)
         let space = (" " as NSString).size(withAttributes: [.font: font ?? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)]).width
+        func drawCaret(_ rect: NSRect, x: CGFloat) {
+            insertionPointColor.setFill()
+            if overwriteMode && isEditable {
+                NSRect(x: x, y: isFlipped ? rect.maxY - 2 : rect.minY, width: space, height: 2).fill()
+            } else {
+                NSRect(x: x, y: rect.minY, width: 1.5, height: rect.height).fill()
+            }
+        }
         for (index, selection) in selections.enumerated() {
             if NSMaxRange(selection.range) < visibleCharacters.location || selection.range.location > NSMaxRange(visibleCharacters) { continue }
             if let columns = selection.columns {
                 guard let rect = caretRectangle(at: selection.range.location) else { continue }
                 let x = rect.minX + CGFloat(selection.prefix) * space
-                if columns.isEmpty { insertionPointColor.setFill(); NSRect(x: x, y: rect.minY, width: 1.5, height: rect.height).fill() }
+                if columns.isEmpty { drawCaret(rect, x: x) }
                 else {
                     let end = caretRectangle(at: NSMaxRange(selection.range))?.minX ?? x
                     let physical = selection.range.length == 0 ? 0 : max(1, end - CGFloat(selection.suffix) * space - x)
@@ -123,7 +131,7 @@ extension SQLTextView {
                 }
             } else if selection.range.length == 0 {
                 if index == 0 && selection.prefix == 0 { continue }
-                if var rect = caretRectangle(at: selection.range.location) { rect.origin.x += CGFloat(selection.prefix) * space; rect.size.width = 1.5; insertionPointColor.setFill(); rect.fill() }
+                if let rect = caretRectangle(at: selection.range.location) { drawCaret(rect, x: rect.minX + CGFloat(selection.prefix) * space) }
             } else if index > 0 {
                 let glyphs = layout.glyphRange(forCharacterRange: selection.range, actualCharacterRange: nil)
                 NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35).setFill()
