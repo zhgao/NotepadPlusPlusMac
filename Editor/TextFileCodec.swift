@@ -14,7 +14,39 @@ struct TextFileCodec {
             return (text, format)
         }
         if let text = decode(data, as: .utf8) { return (text, .utf8) }
-        return decode(data, as: .gb18030).map { ($0, .gb18030) }
+        if let text = decode(data, as: .gb18030) { return (text, .gb18030) }
+        guard let format = hanByteOrder(data), let text = decode(data, as: format),
+              text.unicodeScalars.allSatisfy({ isHanText($0.value) }) else { return nil }
+        return (text, format)
+    }
+
+    private static func isHanText(_ value: UInt32) -> Bool {
+        switch value {
+        case 0x4E00...0x9FFF, 9, 10, 13, 32, 0x3001, 0x3002, 0xFF01, 0xFF0C, 0xFF1A, 0xFF1B, 0xFF1F:
+            return true
+        default: return false
+        }
+    }
+
+    // Ordinary ASCII pairs can spell Han characters in either byte order.
+    // Require non-ASCII evidence and reject ties, even for a plausible reading.
+    private static func hanByteOrder(_ data: Data) -> Format? {
+        guard data.count >= 4, data.count.isMultiple(of: 2) else { return nil }
+        let sample = data.prefix(8192)
+        guard sample.contains(where: { $0 >= 128 }) else { return nil }
+        func matches(littleEndian: Bool) -> Bool {
+            var count = 0
+            for i in stride(from: sample.startIndex, to: sample.endIndex, by: 2) {
+                let a = UInt32(sample[i]), b = UInt32(sample[i + 1])
+                let value = littleEndian ? (b << 8) | a : (a << 8) | b
+                guard isHanText(value) else { return false }
+                if (0x4E00...0x9FFF).contains(value) { count += 1 }
+            }
+            return count >= 2
+        }
+        let le = matches(littleEndian: true), be = matches(littleEndian: false)
+        guard le != be else { return nil }
+        return le ? .utf16LEPlain : .utf16BEPlain
     }
 
     // Only infer byte order when printable ASCII or spacing consistently
@@ -46,6 +78,9 @@ struct TextFileCodec {
         guard format == .utf8 || format == .gb18030 else { return nil }
         if data.contains(0) { return "文件含空字节，可能是无字节序标记的 UTF-16 或二进制数据。" }
         guard data.contains(where: { $0 >= 128 }) else { return nil }
+        if let candidate = hanByteOrder(data), let preview = decode(data.prefix(128), as: candidate) {
+            return "文件开头也可能是 " + label(candidate) + "，预览为“" + preview + "”。请核对，必要时在“编码”菜单中按该编码重新读取。"
+        }
         let other: Format = format == .utf8 ? .gb18030 : .utf8
         guard decode(data, as: other) != nil else { return nil }
         return "原文件可同时按 UTF-8 和 GB18030 读取。请先核对中文等字符，必要时在“编码”菜单中重新读取。"
