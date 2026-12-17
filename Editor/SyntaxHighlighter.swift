@@ -42,15 +42,14 @@ enum SyntaxHighlighter {
     static func tokens(in text: String, language: SyntaxLanguage) -> [Token] {
         guard language != .plain else { return [] }
         var literals = [Token]()
-        let scanned = language == .sql || language == .swift || language == .cpp
+        let scanned = language == .sql || language == .swift || language == .cpp || language == .javascript
         let source = scanned ? maskedSource(text, language: language, tokens: &literals) : text
         let comment: String
-        switch language { case .python: comment = "#[^\\r\\n]*"; case .javascript, .c, .java, .go: comment = "//[^\\r\\n]*|/\\*[\\s\\S]*?(?:\\*/|$)"; default: comment = "(?!)" }
+        switch language { case .python: comment = "#[^\\r\\n]*"; case .c, .java, .go: comment = "//[^\\r\\n]*|/\\*[\\s\\S]*?(?:\\*/|$)"; default: comment = "(?!)" }
         let string: String
         switch language {
-        case .sql, .swift, .cpp: string = "(?!)"
+        case .sql, .swift, .cpp, .javascript: string = "(?!)"
         case .python: string = "\"\"\"[\\s\\S]*?(?:\"\"\"|$)|'''[\\s\\S]*?(?:'''|$)|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?|'(?:\\\\.|[^'\\\\\\r\\n])*'?"
-        case .javascript: string = "\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?|'(?:\\\\.|[^'\\\\\\r\\n])*'?|`(?:\\\\[\\s\\S]|[^`\\\\])*`?"
         case .java: string = "\"\"\"[\\s\\S]*?(?:\"\"\"|$)|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?" + "|'(?:\\\\.|[^'\\\\\\r\\n])*'?"
         case .c: string = "\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?|'(?:\\\\.|[^'\\\\\\r\\n])*'?"
         case .go: string = "`[^`]*`?|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?|'(?:\\\\.|[^'\\\\\\r\\n])*'?"

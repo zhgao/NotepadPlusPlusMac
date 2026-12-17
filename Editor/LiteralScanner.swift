@@ -34,13 +34,47 @@ extension SyntaxHighlighter {
             }
             return n
         }
+        let js = language == .javascript
+        let open: UInt16 = js ? 123 : 40, close: UInt16 = js ? 125 : 41
+        var expectsExpression = true
+        func lineBreak(_ c: UInt16) -> Bool {
+            c == 10 || c == 13 || (js && (c == 0x2028 || c == 0x2029))
+        }
+        // A slash in a character class or after a backslash is part of the pattern.
+        func regexEnd(_ start: Int) -> Int? {
+            var j = start + 1, inClass = false
+            while j < n && !lineBreak(units[j]) {
+                switch units[j] {
+                case 92:
+                    guard !lineBreak(at(j + 1)) else { return nil }
+                    j += 1
+                case 91: inClass = true
+                case 93: inClass = false
+                case 47 where !inClass:
+                    j += 1
+                    while (97...122).contains(at(j)) { j += 1 }
+                    return j
+                default: break
+                }
+                j += 1
+            }
+            return nil
+        }
         // A suspended string remembers its exact delimiter while the ordinary
         // scanner handles expressions, including nested literals and comments.
         var interpolations: [(hashes: Int, size: Int, origin: Int, depth: Int)] = []
         func scanString(_ start: Int, quote: UInt16, hashes: Int, size: Int, origin: Int) {
             let triple = size == 3
             while i < n {
-                if !triple && (units[i] == 10 || units[i] == 13) { break }
+                if !triple && quote != 96 && lineBreak(units[i]) { break }
+                if js && quote == 96 && units[i] == 36 && at(i + 1) == open {
+                    interpolations.append((0, 1, origin, 1))
+                    i += 1
+                    emit(start, .string, literalStart: origin)
+                    i += 1
+                    expectsExpression = true
+                    return
+                }
                 if units[i] == 92 {
                     var escape = i + 1
                     while escape <= i + hashes && at(escape) == 35 { escape += 1 }
@@ -64,18 +98,19 @@ extension SyntaxHighlighter {
                 }
                 i += 1
             }
+            if js { expectsExpression = false }
             if i > start { emit(start, .string, literalStart: origin) }
         }
         while i < n {
             if !interpolations.isEmpty {
                 let top = interpolations.count - 1
-                if units[i] == 40 { interpolations[top].depth += 1 }
-                if units[i] == 41 {
+                if units[i] == open { interpolations[top].depth += 1 }
+                if units[i] == close {
                     interpolations[top].depth -= 1
                     if interpolations[top].depth == 0 {
                         let outer = interpolations.removeLast()
                         i += 1
-                        scanString(i, quote: 34, hashes: outer.hashes, size: outer.size, origin: outer.origin)
+                        scanString(i, quote: js ? 96 : 34, hashes: outer.hashes, size: outer.size, origin: outer.origin)
                         continue
                     }
                 }
@@ -83,7 +118,7 @@ extension SyntaxHighlighter {
             let start = i
             if at(i) == 47 && at(i + 1) == 47 {
                 i += 2
-                while i < n && units[i] != 13 && units[i] != 10 { i += 1 }
+                while i < n && !lineBreak(units[i]) { i += 1 }
                 emit(start, .comment)
                 continue
             }
@@ -96,6 +131,40 @@ extension SyntaxHighlighter {
                     else { i += 1 }
                 }
                 emit(start, .comment)
+                continue
+            }
+            if js {
+                let c = units[i]
+                if c == 47 && expectsExpression, let end = regexEnd(i) {
+                    i = end
+                    emit(start, .string)
+                    expectsExpression = false
+                    continue
+                }
+                if c == 96 || c == 34 || c == 39 {
+                    i += 1
+                    scanString(start, quote: c, hashes: 0, size: 1, origin: start)
+                    continue
+                }
+                // Comments and whitespace preserve the preceding token's context.
+                if c <= 32 || lineBreak(c) { i += 1; continue }
+                func identifier(_ unit: UInt16) -> Bool {
+                    (97...122).contains(unit | 32) || (48...57).contains(unit) ||
+                        unit == 95 || unit == 36 || (unit >= 128 && !lineBreak(unit))
+                }
+                if identifier(c) {
+                    repeat { i += 1 } while identifier(at(i))
+                    switch String(decoding: units[start..<i], as: UTF16.self) {
+                    case "return", "throw", "case", "yield", "await", "typeof", "void",
+                         "delete", "in", "instanceof", "new", "else", "do":
+                        expectsExpression = true
+                    default: expectsExpression = false
+                    }
+                    continue
+                }
+                if (c == 43 || c == 45) && at(i + 1) == c { i += 2; continue }
+                expectsExpression = c != 41 && c != 93 && c != 125 && c != 46
+                i += 1
                 continue
             }
             // Do not mistake a numeric digit separator for a character literal.
