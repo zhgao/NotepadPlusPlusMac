@@ -1,6 +1,7 @@
 import AppKit
 
 final class SQLTextView: NSTextView {
+    var verticalEdges: [Int] = [] { didSet { needsDisplay = true } }
     var overwriteMode = false
     private var pasting = false
     override func keyDown(with event: NSEvent) {
@@ -80,7 +81,7 @@ final class SQLTextView: NSTextView {
         if !updatingMultipleSelections { keyboardRectangle = nil; multipleSelections = nil; needsDisplay = true }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
     }
-    override func draw(_ dirtyRect: NSRect) { super.draw(dirtyRect); drawAdditionalSelections() }
+    override func draw(_ dirtyRect: NSRect) { super.draw(dirtyRect); drawVerticalEdges(dirtyRect); drawAdditionalSelections() }
     override func didChangeText() {
         if folding.needsRelayout { setFolds(folding.collapsed) }
         columnSelectionAnchor = nil
@@ -427,6 +428,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var autoIndentEnabled = true
     var appearanceSetting: EditorAppearance = .system
     var showsWhitespace = false
+    var verticalEdges: [Int] = []
+    let splitWorker = LatestWorkQueue()
+    var splitCancellation: SearchCancellation?
     var wrapsLines = false
     var sqlHighlightEnabled = true
     var indentationSettings = IndentationSettings.load(from: .standard)
@@ -503,6 +507,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         appearanceSetting = EditorAppearance(rawValue: viewPreferences.string(forKey: "editorAppearance") ?? "") ?? .system
         autoIndentEnabled = viewPreferences.object(forKey: "editorAutoIndent") == nil || viewPreferences.bool(forKey: "editorAutoIndent")
         showsWhitespace = viewPreferences.bool(forKey: "editorShowsWhitespace")
+        let savedEdges = viewPreferences.string(forKey: "editorVerticalEdges") ?? ""
+        verticalEdges = LineSplitting.parseEdges(savedEdges) ?? []
         wrapsLines = viewPreferences.bool(forKey: "editorWrapsLines")
         tabs.onDropURLs = { [weak self] urls in self?.openDroppedURLs(urls) }
         tabs.onReorder = { [weak self] source, destination in
@@ -843,6 +849,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             item.tag = mode.rawValue; cases.addItem(item)
         }
         em.addItem(withTitle: "清理全文行尾空白", action: #selector(trimTrailingWhitespace(_:)), keyEquivalent: "")
+        em.addItem(withTitle: "拆分行", action: #selector(splitLines(_:)), keyEquivalent: "i")
         em.addItem(withTitle: "合并选中行", action: #selector(joinLines(_:)), keyEquivalent: "j")
         let lineMenu = NSMenu(title: "行操作")
         let lineMenuItem = NSMenuItem(title: lineMenu.title, action: nil, keyEquivalent: ""); lineMenuItem.submenu = lineMenu; em.addItem(lineMenuItem)
@@ -880,6 +887,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         vm.addItem(withTitle: "标签向右移动", action: #selector(moveTabRight(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "只读编辑模式", action: #selector(toggleReadOnly(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "显示空白字符", action: #selector(toggleWhitespace(_:)), keyEquivalent: "")
+        vm.addItem(withTitle: "设置列边界…", action: #selector(configureVerticalEdges(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "自动换行", action: #selector(toggleWrap(_:)), keyEquivalent: "")
         addFoldCommands(vm)
         vm.addItem(withTitle: "放大字体", action: #selector(zoomIn(_:)), keyEquivalent: "+")
@@ -975,6 +983,10 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(splitLines(_:)) {
+            guard editors.indices.contains(current), let view = editors[current] as? SQLTextView else { return false }
+            return view.isEditable && view.multipleSelections == nil && !view.hasMarkedText()
+        }
         if menuItem.action == #selector(toggleOverwrite(_:)) {
             guard editors.indices.contains(current), let view = editors[current] as? SQLTextView else { return false }
             menuItem.state = view.overwriteMode ? .on : .off
@@ -1163,6 +1175,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             editor.layoutManager?.showsInvisibleCharacters = showsWhitespace
             editor.needsDisplay = true
         }
+    }
+    func setVerticalEdges(_ edges: [Int]) {
+        verticalEdges = edges
+        viewPreferences.set(edges.map(String.init).joined(separator: " "), forKey: "editorVerticalEdges")
+        for case let view as SQLTextView in editors { view.verticalEdges = edges }
     }
     @objc func toggleWrap(_ sender: Any?) { wrapsLines.toggle(); viewPreferences.set(wrapsLines, forKey: "editorWrapsLines"); for editor in editors { applyWrap(to: editor) } }
     func setEditorFontSize(_ size: CGFloat) {
@@ -1472,7 +1489,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let doc = Document(); documents.append(doc)
         doc.onBookmarkChange = { [weak self] in self?.scheduleRecovery() }
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.autoresizingMask = [.width, .height]
-        let editor = SQLTextView(frame: scroll.bounds); editor.isRichText = false; editor.isAutomaticQuoteSubstitutionEnabled = false; editor.isAutomaticDashSubstitutionEnabled = false; editor.isAutomaticTextReplacementEnabled = false
+        let editor = SQLTextView(frame: scroll.bounds); editor.verticalEdges = verticalEdges; editor.isRichText = false; editor.isAutomaticQuoteSubstitutionEnabled = false; editor.isAutomaticDashSubstitutionEnabled = false; editor.isAutomaticTextReplacementEnabled = false
         editor.multiIndentation = { [weak self, weak editor] in guard let self, let editor else { return IndentationSettings() }; return self.resolvedIndentation(for: editor) }
         editor.onDropURLs = { [weak self] urls in self?.openDroppedURLs(urls) }
         editor.multiNewline = { [weak self, weak editor] position in guard let self, let editor else { return "\n" }; return AutoIndentation.insertion(in: editor.string as NSString, at: position, enabled: self.autoIndentEnabled) ?? "\n" }
