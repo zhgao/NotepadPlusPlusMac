@@ -1055,7 +1055,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         let snapshot = editor.string
         let token = SearchCancellation()
         sqlCancellation = token
-        sqlWorker.submit(after: 0.08) { [weak self, weak editor] in
+        // Coalesce selection notifications for roughly one 60 Hz frame.
+        // The latest-only queue and cancellation checks discard stale work.
+        sqlWorker.submit(after: 0.016) { [weak self, weak editor] in
             guard let match = SQLColumnHighlighter.match(snapshot, position: selection.location,
                     allowValue: allowValue, isCancelled: { token.isCancelled }), !token.isCancelled else { return }
             DispatchQueue.main.async { [weak self, weak editor] in

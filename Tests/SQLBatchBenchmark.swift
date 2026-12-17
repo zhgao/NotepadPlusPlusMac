@@ -3,6 +3,12 @@ import Foundation
 @main struct Benchmark {
     static func main() {
         let unit = "WITH src AS (SELECT 1 AS n)\r\nINSERT TOP ((SELECT n FROM src)) #t (id, label) VALUES (1, N'🙂甲')\r\nGO 2 -- split\r\n"
+        for level in [1000, 10000] {
+            let nested = String(repeating: "WITH s AS (", count: level)
+                + "INSERT INTO t (id, label) VALUES (1, N'🙂甲') RETURNING *"
+                + String(repeating: ") SELECT * FROM s", count: level)
+            measure("depth \(level)", nested)
+        }
         measure("GO", String(repeating: unit, count: 16000))
         measure("adjacent", String(repeating: "INSERT TOP (1) #t (id, label) VALUES (1, N'🙂甲')\r\n", count: 36000))
     }

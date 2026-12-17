@@ -56,6 +56,32 @@ import Foundation
         }
         verify("WITH s AS (SELECT 'INSERT INTO t ([标签]) VALUES (42)') SELECT 1", "[标签]", [])
         verify("WITH s AS (INSERT INTO t ([标签]) SELECT 42 RETURNING *) INSERT INTO u (id) VALUES (9)", "[标签]", [])
+        let nested = """
+        WITH outerSet AS NOT MATERIALIZED (
+            WITH RECURSIVE s(x) AS (SELECT '🙂), ('),
+            mid AS (
+                WITH seed AS (SELECT 1 /* ) */)
+                INSERT INTO t (id, [标签]) VALUES (1, '甲'), (2, '乙') RETURNING *
+            )
+            INSERT INTO u (id, middleCol) VALUES (3, '丙') RETURNING *
+        )
+        INSERT INTO v (id, outerCol) VALUES (4, '丁')
+        """
+        verify(nested, "[标签]", ["'甲'", "'乙'"])
+        verify(nested, "乙", ["'乙'"], reverse: true)
+        verify(nested, "🙂", [], reverse: true)
+        let source = nested as NSString
+        for (value, column) in [("'丙'", "middleCol"), ("'丁'", "outerCol")] {
+            let hit = SQLColumnHighlighter.match(nested, position: source.range(of: value).location, allowValue: true)
+            precondition(hit?.column == source.range(of: column) && hit?.values == [source.range(of: value)])
+        }
+        verify("WITH s AS (WITH q AS (SELECT 1) INSERT INTO t ([标签]) VALUES (42) RETURNING *", "[标签]", [])
+        verify("WITH s AS (WITH q AS (SELECT 1) INSERT INTO t ([标签])) INSERT INTO u (b) VALUES (42)", "[标签]", [])
+        let deep = String(repeating: "WITH s AS (", count: 4096)
+            + "INSERT INTO t ([标签]) VALUES (42) RETURNING *"
+            + String(repeating: ") SELECT * FROM s", count: 4096)
+        verify(deep, "[标签]", ["42"])
+        verify(deep, "42", ["42"], reverse: true)
         for bad in ["GO;", "GO 0", "GO -1", "GO 2 x", "GO3", "GOTO", "[GO]", "SELECT GO", "GO + 2",
                     "-- GO", "/*\nGO\n*/", "SELECT 'x\nGO\ny'", "SELECT $$\nGO\n$$", "SELECT [\nGO\n]"] {
             let sql = first + "\n" + bad + "\n" + second

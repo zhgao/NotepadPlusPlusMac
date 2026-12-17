@@ -31,6 +31,24 @@ struct SQLColumnHighlighter {
             }
             return nil
         }
+        // Index only parentheses enclosing the caret. Descending through
+        // nested WITH bodies then needs neither recursion nor repeated scans.
+        var enclosingEnds = [Int: Int]()
+        func bodyEnd(_ open: Int) -> Int? {
+            if let end = enclosingEnds[open] { return end }
+            if open >= position { return close(open) }
+            var path = [open]
+            for j in (open + 1)..<hi {
+                if j % 4096 == 0 && isCancelled() { return nil }
+                if mask[j] == 40 { path.append(j) }
+                if mask[j] == 41 {
+                    let begin = path.removeLast()
+                    if begin < position && position < j { enclosingEnds[begin] = j }
+                    if path.isEmpty { return j }
+                }
+            }
+            return nil
+        }
         func split(_ a: Int, _ b: Int) -> [NSRange] {
             var out: [NSRange] = [], start = a, depth = 0
             func add(_ end: Int) {
@@ -122,8 +140,9 @@ struct SQLColumnHighlighter {
             cursor += 1
         }
         i = start
+        nextCheck = start
         command = token()
-        if command == "WITH" {
+        scopes: while command == "WITH" {
             var name = token()
             if name == "RECURSIVE" { name = token() }
             while true {
@@ -140,12 +159,13 @@ struct SQLColumnHighlighter {
                     guard token() == "MATERIALIZED" else { return nil }
                     part = token()
                 } else if part == "MATERIALIZED" { part = token() }
-                guard part == "(", let last = close(i - 1) else { return nil }
+                guard part == "(", let last = bodyEnd(i - 1) else { return nil }
                 if position >= i && position < last {
                     // Bound a data-modifying CTE to its own body. RETURNING,
                     // sibling definitions and the outer command are separate.
                     hi = last
                     command = token()
+                    if command == "WITH" { continue scopes }
                     break
                 }
                 i = last + 1

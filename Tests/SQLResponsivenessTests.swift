@@ -72,7 +72,10 @@ import AppKit
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         precondition(editor.string == "SELECT 1;" && !marked(NSRange(location: 0, length: 1)))
         let adjacent = """
-        WITH src AS (INSERT INTO t (id, name) VALUES (1, '甲') RETURNING *)
+        WITH src AS (
+          WITH seed AS (SELECT '🙂' AS note)
+          INSERT INTO t (id, name) VALUES (1, '甲') RETURNING *
+        )
         INSERT INTO u (id, name) VALUES (2, '乙')
         INSERT TOP (1) #v (id, name) VALUES (3, '丙')
         """ as NSString
