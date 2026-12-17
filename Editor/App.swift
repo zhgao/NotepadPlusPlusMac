@@ -949,6 +949,10 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if menuItem.action == #selector(toggleKeepDrafts(_:)) { menuItem.state = keepsDrafts ? .on : .off; return true }
         if menuItem.action == #selector(toggleWorkspace(_:)) { menuItem.state = workspaceSidebarItem?.isCollapsed == false ? .on : .off }
         if [#selector(openContainingFolderAsWorkspace(_:)), #selector(locateFileInWorkspace(_:))].contains(menuItem.action) { return documents.indices.contains(current) && documents[current].url != nil }
+        if menuItem.action == #selector(sortLines(_:)), editors.indices.contains(current),
+           let editor = editors[current] as? SQLTextView, editor.multipleSelections != nil {
+            return editor.isEditable && editor.canSortRectangle
+        }
         if editors.indices.contains(current), (editors[current] as? SQLTextView)?.multipleSelections != nil, unsupportedMultipleAction(menuItem.action) { return false }
 
         if [#selector(showColumnEditor(_:)), #selector(deleteToLineStart(_:)), #selector(deleteToLineEnd(_:))].contains(menuItem.action) {
@@ -1295,21 +1299,49 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func randomizeLineOrder(_ sender: Any?) { applyLineOrdering(.randomize) }
     @objc func removeDuplicateLines(_ sender: Any?) { applyLineOrdering(.removeDuplicates) }
     @objc func removeConsecutiveDuplicateLines(_ sender: Any?) { applyLineOrdering(.removeConsecutiveDuplicates) }
+    private enum OrderingResult {
+        case lines(LineOperations.Edit?)
+        case columns(LineOrdering.ColumnEdit?)
+    }
     func applyLineOrdering(_ operation: LineOrdering.Operation) {
-        guard editors.indices.contains(current), editors[current].isEditable, allowSingleSelectionCommand(editors[current]) else { return }
-        let editor = editors[current], text = editor.string, selection = editor.selectedRange()
+        guard editors.indices.contains(current), let editor = editors[current] as? SQLTextView, editor.isEditable else { return }
+        let selections = editor.multipleSelections
+        if selections != nil {
+            guard case .sort = operation, editor.canSortRectangle else {
+                status.stringValue = "请先选择连续多行的矩形区域，或按 Esc 退出多选区"
+                return
+            }
+        }
+        let text = editor.string, selection = editor.selectedRange(), revision = editor.multiRevision?()
+        let width = resolvedIndentation(for: editor).width
         let locale = Locale.current
         lineOrderingGeneration += 1
         let generation = lineOrderingGeneration
         status.stringValue = "正在处理行…"
         lineOrderingWorker.submit(after: 0) { [weak self, weak editor] in
-            let result = Result { try LineOrdering.edit(text, selection: selection, operation: operation, locale: locale) }
+            let result = Result { () throws -> OrderingResult in
+                if let selections, case .sort(let mode, let descending) = operation {
+                    return .columns(try LineOrdering.columnEdit(text, selections: selections, tabWidth: width,
+                                                                mode: mode, descending: descending, locale: locale))
+                }
+                return .lines(try LineOrdering.edit(text, selection: selection, operation: operation, locale: locale))
+            }
             DispatchQueue.main.async { [weak self, weak editor] in
                 guard let self, self.lineOrderingGeneration == generation else { return }
                 guard let editor, self.editors.indices.contains(self.current), self.editors[self.current] === editor,
-                      editor.isEditable, editor.string == text, editor.selectedRange() == selection, (editor as? SQLTextView)?.multipleSelections == nil else { self.updateStatus(); return }
+                      editor.isEditable, editor.multiRevision?() == revision, editor.string.utf16.elementsEqual(text.utf16),
+                      editor.selectedRange() == selection, editor.multipleSelections == selections,
+                      !editor.hasMarkedText(), self.resolvedIndentation(for: editor).width == width else { self.updateStatus(); return }
                 switch result {
-                case .success(let edit): LineEditor.apply(edit, to: editor); self.updateStatus()
+                case .success(.lines(let edit)): LineEditor.apply(edit, to: editor); self.updateStatus()
+                case .success(.columns(let edit)):
+                    if let edit, let selections {
+                        let marks = self.documents[self.current].bookmarks.positions
+                        let updates = marks.compactMapValues { edit.destinations[$0] }
+                        _ = editor.applyMultiple(edit.plan, beforeSelections: selections, bookmarkUpdates: updates,
+                                                 actionName: "按选定列排序")
+                    }
+                    self.updateStatus()
                 case .failure(let error):
                     if let invalid = error as? LineOrdering.InvalidNumber { self.status.stringValue = "第 \(invalid.line) 行无法转换为小数，原文已保留" }
                     else { self.status.stringValue = "行操作失败，原文已保留" }

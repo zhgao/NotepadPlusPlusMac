@@ -20,6 +20,16 @@ extension App {
 }
 
 extension SQLTextView {
+    var canSortRectangle: Bool {
+        guard let selections = multipleSelections, selections.count > 1, canExtendRectangle else { return false }
+        guard let metrics = multiMetrics?(), metrics.length == (string as NSString).length else {
+            // The background sorter will verify row adjacency when indexing is pending.
+            return true
+        }
+        let first = metrics.lineNumber(at: selections[0].range.location)
+        return selections.enumerated().allSatisfy { metrics.lineNumber(at: $0.element.range.location) == first + $0.offset }
+    }
+
     var canExtendRectangle: Bool {
         guard textContainer?.widthTracksTextView != true, !hasMarkedText(), composition == nil else { return false }
         guard let selections = multipleSelections else { return selectedRange().length == 0 }

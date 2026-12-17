@@ -22,7 +22,7 @@ enum DisplayColumns {
         return column
     }
 
-    static func copy(_ line: String, columns: Range<Int>, tabWidth: Int) -> String {
+    static func copy(_ line: String, columns: Range<Int>, tabWidth: Int, pad: Bool = true) -> String {
         guard !columns.isEmpty else { return "" }
         var result = "", column = 0
         for character in line {
@@ -36,6 +36,7 @@ enum DisplayColumns {
             }
             column = next
         }
+        guard pad else { return result }
         let padding = max(0, columns.upperBound - max(column, columns.lowerBound))
         return result + String(repeating: " ", count: padding)
     }

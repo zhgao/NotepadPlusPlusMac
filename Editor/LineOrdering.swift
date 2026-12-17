@@ -125,32 +125,8 @@ enum LineOrdering {
         case .removeConsecutiveDuplicates:
             order = order.filter { $0 == 0 || rows[$0].units != rows[$0 - 1].units }
         case .sort(let mode, let descending):
-            let folded = mode == .caseInsensitive ? rows.map { Array($0.value.lowercased().utf16) } : []
-            let numbers = mode == .integer ? rows.map { chunks($0.units) } : []
-            let firstLine = TextMetrics(string).lineNumber(at: range.location)
-            let decimals = mode == .decimalDot || mode == .decimalComma ? try rows.enumerated().map {
-                try decimal($0.element.value, comma: mode == .decimalComma, line: $0.offset + firstLine)
-            } : []
-            order.sort { left, right in
-                let comparison: Int
-                switch mode {
-                case .lexical: comparison = compare(rows[left].units, rows[right].units)
-                case .caseInsensitive: comparison = compare(folded[left], folded[right])
-                case .locale: comparison = rows[left].value.compare(rows[right].value, options: [.caseInsensitive, .numeric], locale: locale).rawValue
-                case .integer: comparison = compareIntegers(numbers[left], numbers[right])
-                case .length:
-                    let a = rows[left].units.count, b = rows[right].units.count
-                    comparison = a == b ? 0 : (a < b ? -1 : 1)
-                case .decimalDot, .decimalComma:
-                    switch (decimals[left], decimals[right]) {
-                    case (nil, nil): comparison = 0
-                    case (nil, _): comparison = -1
-                    case (_, nil): comparison = 1
-                    case (let a?, let b?): comparison = a == b ? 0 : (a < b ? -1 : 1)
-                    }
-                }
-                return comparison == 0 ? left < right : (descending ? comparison > 0 : comparison < 0)
-            }
+            order = try sortedIndices(rows, mode: mode, descending: descending, locale: locale,
+                                      firstLine: TextMetrics(string).lineNumber(at: range.location))
         }
         // Keep separator slots in place: moving an unterminated final row cannot join two rows.
         let replacement = order.enumerated().map { index, original in
@@ -160,5 +136,81 @@ enum LineOrdering {
         let resultLength = (replacement as NSString).length
         let resultSelection = selection.length == 0 ? NSRange(location: min(selection.location, range.location + resultLength), length: 0) : NSRange(location: range.location, length: resultLength)
         return LineOperations.Edit(range: range, replacement: replacement, selection: resultSelection)
+    }
+
+    private static func sortedIndices(_ rows: [Row], mode: SortMode, descending: Bool,
+                                      locale: Locale, firstLine: Int) throws -> [Int] {
+        var order = Array(rows.indices)
+        let folded = mode == .caseInsensitive ? rows.map { Array($0.value.lowercased().utf16) } : []
+        let numbers = mode == .integer ? rows.map { chunks($0.units) } : []
+        let decimals = mode == .decimalDot || mode == .decimalComma ? try rows.enumerated().map {
+            try decimal($0.element.value, comma: mode == .decimalComma, line: $0.offset + firstLine)
+        } : []
+        order.sort { left, right in
+            let comparison: Int
+            switch mode {
+            case .lexical: comparison = compare(rows[left].units, rows[right].units)
+            case .caseInsensitive: comparison = compare(folded[left], folded[right])
+            case .locale: comparison = rows[left].value.compare(rows[right].value, options: [.caseInsensitive, .numeric], locale: locale).rawValue
+            case .integer: comparison = compareIntegers(numbers[left], numbers[right])
+            case .length:
+                let a = rows[left].units.count, b = rows[right].units.count
+                comparison = a == b ? 0 : (a < b ? -1 : 1)
+            case .decimalDot, .decimalComma:
+                switch (decimals[left], decimals[right]) {
+                case (nil, nil): comparison = 0
+                case (nil, _): comparison = -1
+                case (_, nil): comparison = 1
+                case (let a?, let b?): comparison = a == b ? 0 : (a < b ? -1 : 1)
+                }
+            }
+            return comparison == 0 ? left < right : (descending ? comparison > 0 : comparison < 0)
+        }
+        return order
+    }
+
+    struct ColumnEdit {
+        let plan: MultiSelection.Plan
+        let destinations: [Int: Int]
+    }
+
+    static func columnEdit(_ string: String, selections: [MultiSelection.Selection], tabWidth: Int,
+                           mode: SortMode, descending: Bool, locale: Locale = .current) throws -> ColumnEdit? {
+        guard tabWidth > 0, selections.count > 1, let columns = selections.first?.columns,
+              columns.lowerBound >= 0, selections.allSatisfy({ $0.columns == columns }) else { return nil }
+        let metrics = TextMetrics(string), text = string as NSString
+        let first = metrics.lineNumber(at: selections[0].range.location) - 1
+        var bodies = [String](), ranges = [MultiSelection.Selection](), keys = [Row]()
+        // A zero-width vertical selection compares the remainder of each line.
+        let span = columns.isEmpty ? columns.lowerBound..<Int.max : columns
+        for (offset, selection) in selections.enumerated() {
+            let line = first + offset
+            guard metrics.starts.indices.contains(line),
+                  metrics.lineNumber(at: selection.range.location) == line + 1 else { return nil }
+            let start = metrics.starts[line]
+            // A caret after a terminal newline is not a sortable record.
+            if start == text.length { break }
+            var end = line + 1 < metrics.starts.count ? metrics.starts[line + 1] : text.length
+            while end > start && [10, 13].contains(text.character(at: end - 1)) { end -= 1 }
+            let range = NSRange(location: start, length: end - start)
+            let body = text.substring(with: range)
+            let key = DisplayColumns.copy(body, columns: span, tabWidth: tabWidth, pad: false)
+            bodies.append(body)
+            ranges.append(.init(range))
+            keys.append(Row(value: key, units: Array(key.utf16), ending: ""))
+        }
+        let order = try sortedIndices(keys, mode: mode, descending: descending, locale: locale, firstLine: first + 1)
+        guard let raw = MultiSelection.replacing(string, selections: ranges, values: order.map { bodies[$0] }),
+              !raw.changes.isEmpty else { return nil }
+        // setEditingSelections resolves these row positions against the new text.
+        var after = raw.selections.map { MultiSelection.Selection($0.range, columns: columns) }
+        if ranges.count < selections.count {
+            after.append(.init(NSRange(location: text.length, length: 0), columns: columns))
+        }
+        let plan = MultiSelection.Plan(range: raw.range, replacement: raw.replacement, selections: after,
+                                       changes: raw.changes, inverse: raw.inverse)
+        var destinations = [Int: Int]()
+        for (index, original) in order.enumerated() { destinations[first + original] = first + index }
+        return ColumnEdit(plan: plan, destinations: destinations)
     }
 }
