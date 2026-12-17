@@ -1,9 +1,10 @@
 import AppKit
 
 final class SearchPanel: NSObject, NSWindowDelegate {
-    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 320), styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
-    private let query = NSTextField()
-    private let replacement = NSTextField()
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 364), styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
+    private let query = NSComboBox()
+    private var history: SearchHistory!
+    private let replacement = NSComboBox()
     private let regex = NSButton(checkboxWithTitle: "正则表达式", target: nil, action: nil)
     private let caseSensitive = NSButton(checkboxWithTitle: "区分大小写", target: nil, action: nil)
     private let wholeWord = NSButton(checkboxWithTitle: "全词匹配", target: nil, action: nil)
@@ -31,9 +32,11 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     var applyReplacements: (BufferReplacement.Plan) -> BufferReplacement.ApplyResult = { _ in .stale }
     var confirmReplacements: ((BufferReplacement.Plan) -> Bool)?
 
-    init(editor: @escaping () -> NSTextView?) {
+    init(defaults: UserDefaults? = nil, editor: @escaping () -> NSTextView?) {
         self.editor = editor
         super.init()
+        history = SearchHistory(defaults: defaults, prefix: "editorSearch", fields: [query, replacement],
+            options: ["regex": regex, "case": caseSensitive, "whole": wholeWord])
         panel.title = "查找与替换"; panel.isReleasedWhenClosed = false; panel.delegate = self
         let stack = NSStackView(); stack.orientation = .vertical; stack.spacing = 10; stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16); stack.alignment = .leading
         func row(_ title: String, _ field: NSTextField) -> NSStackView {
@@ -43,6 +46,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         }
         stack.addArrangedSubview(row("查找：", query)); stack.addArrangedSubview(row("替换：", replacement))
         stack.addArrangedSubview(NSStackView(views: [regex, caseSensitive, wholeWord]))
+        stack.addArrangedSubview(history.controls())
         let actions: [(String, Selector)] = [("上一个", #selector(previous(_:))), ("下一个", #selector(next(_:))), ("替换", #selector(replace(_:))), ("全部替换", #selector(replaceAll(_:))), ("匹配行加书签", #selector(markMatchingLines(_:)))]
         let buttons = NSStackView(); buttons.spacing = 6
         for (title, action) in actions { buttons.addArrangedSubview(NSButton(title: title, target: self, action: action)) }
@@ -69,6 +73,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     }
     @objc private func replaceAllOpen(_ sender: Any?) {
         invalidateAcross()
+        history.record(includeSecond: true)
         let documents = replacementDocuments(), term = query.stringValue, value = replacement.stringValue, settings = options
         let cancellation = SearchCancellation(); acrossCancellation = cancellation
         let run = acrossGeneration
@@ -112,6 +117,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     }
     private func showBufferResults(onlyDocument: UUID?) {
         invalidateAcross()
+        history.record()
         if bufferResults == nil {
             bufferResults = BufferSearchResultsPanel(documents: { [weak self] in self?.openDocuments() ?? [] }, navigate: { [weak self] hit, cancellation, done in
                 guard let self else { done(false); return }; self.openResult(hit, cancellation, done)
@@ -156,6 +162,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
 
     private func find(backwards: Bool) {
         invalidateAcross()
+        history.record()
         guard let view = editor() else { return }
         let term = query.stringValue, settings = options, selection = view.selectedRange()
         let revision = (view as? SQLTextView)?.multiRevision?()
@@ -191,6 +198,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     }
     @objc private func markMatchingLines(_ sender: Any?) {
         invalidateAcross()
+        history.record()
         guard let active = editor() else { return }
         let text = active.string, queryText = query.stringValue, searchOptions = options
         let cancellation = SearchCancellation()
@@ -234,6 +242,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) { invalidateAcross(); cached = nil }
     private func findAcross(backwards: Bool) {
         invalidateAcross()
+        history.record()
         let editors = allEditors()
         guard let active = editor(), let current = editors.firstIndex(where: { $0 === active }) else { return }
         let texts = editors.map(\.string)
@@ -285,6 +294,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     @objc private func previous(_ sender: Any?) { find(backwards: true) }
     @objc private func replace(_ sender: Any?) {
         invalidateAcross()
+        history.record(includeSecond: true)
         guard let editor = editor() else { return }
         guard (editor as? SQLTextView)?.multipleSelections == nil else { message.stringValue = "多选区请直接输入替换，或使用全部替换"; return }
         let term = query.stringValue, settings = options, range = editor.selectedRange(), replacementText = replacement.stringValue
@@ -317,6 +327,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     }
     @objc private func replaceAll(_ sender: Any?) {
         invalidateAcross()
+        history.record(includeSecond: true)
         guard let editor = editor() else { return }
         guard editor.isEditable else { message.stringValue = "当前文档无法编辑"; return }
         let term = query.stringValue, settings = options, value = replacement.stringValue

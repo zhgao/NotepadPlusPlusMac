@@ -1,10 +1,12 @@
 import AppKit
 
 final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
-    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 520), styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 564), styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
     private let path = NSTextField(labelWithString: "尚未选择文件夹")
-    private let query = NSTextField()
-    private let filter = NSTextField(string: "*")
+    private let recent = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let query = NSComboBox()
+    private var history: SearchHistory!
+    private let filter = NSComboBox()
     private let regex = NSButton(checkboxWithTitle: "正则表达式", target: nil, action: nil)
     private let caseSensitive = NSButton(checkboxWithTitle: "区分大小写", target: nil, action: nil)
     private let wholeWord = NSButton(checkboxWithTitle: "全词匹配", target: nil, action: nil)
@@ -19,21 +21,31 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
     var openDocuments: () -> [URL: String] = { [:] }
     var onOpen: (FileSearchHit) -> Void
 
-    init(onOpen: @escaping (FileSearchHit) -> Void) {
+    init(defaults: UserDefaults? = nil, onOpen: @escaping (FileSearchHit) -> Void) {
         self.onOpen = onOpen; super.init()
+        filter.stringValue = "*"
+        recursive.state = .on
+        history = SearchHistory(defaults: defaults, prefix: "folderSearch", fields: [query, filter],
+            options: ["regex": regex, "case": caseSensitive, "whole": wholeWord,
+                     "recursive": recursive, "hidden": hiddenFolders])
         panel.title = "在文件夹中查找"; panel.isReleasedWhenClosed = false; panel.delegate = self
         let stack = NSStackView(); stack.orientation = .vertical; stack.spacing = 8; stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         let choose = NSButton(title: "选择文件夹…", target: self, action: #selector(chooseFolder(_:)))
         path.lineBreakMode = .byTruncatingMiddle
-        let folderRow = NSStackView(views: [choose, path]); folderRow.orientation = .horizontal
+        recent.identifier = NSUserInterfaceItemIdentifier("recentSearchDirectories")
+        recent.widthAnchor.constraint(equalToConstant: 112).isActive = true
+        history.directoriesChanged = { [weak self] in self?.refreshRecent() }
+        refreshRecent()
+        let folderRow = NSStackView(views: [choose, recent, path]); folderRow.orientation = .horizontal
         stack.addArrangedSubview(folderRow)
         let queryRow = NSStackView(views: [NSTextField(labelWithString: "查找："), query]); queryRow.orientation = .horizontal
         stack.addArrangedSubview(queryRow)
         filter.identifier = NSUserInterfaceItemIdentifier("fileNameFilter")
         filter.placeholderString = "例如：*.sql;!*.generated.sql"
         let filterRow = NSStackView(views: [NSTextField(labelWithString: "文件过滤："), filter]); filterRow.orientation = .horizontal
-        stack.addArrangedSubview(filterRow); recursive.state = .on
+        stack.addArrangedSubview(filterRow)
         stack.addArrangedSubview(NSStackView(views: [regex, caseSensitive, wholeWord, recursive, hiddenFolders]))
+        stack.addArrangedSubview(history.controls())
         stack.addArrangedSubview(NSStackView(views: [NSButton(title: "查找全部", target: self, action: #selector(search(_:))), NSButton(title: "取消搜索", target: self, action: #selector(cancel(_:)))]))
         for (name, width) in [("文件", 230.0), ("行", 55.0), ("内容", 430.0)] { let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(name)); col.title = name; col.width = width; table.addTableColumn(col) }
         table.delegate = self; table.dataSource = self; table.target = self; table.doubleAction = #selector(openSelected(_:))
@@ -47,6 +59,21 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
     func show() { panel.center(); panel.makeKeyAndOrderFront(nil) }
     func setDirectory(_ url: URL) { cancellation?.cancel(); generation += 1; hits = []; table.reloadData(); message.stringValue = ""; directory = url; path.stringValue = url.path }
+    private func refreshRecent() {
+        recent.removeAllItems()
+        recent.addItem(withTitle: "最近目录")
+        for directory in history.directories {
+            let item = NSMenuItem(title: directory, action: #selector(useRecent(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = directory
+            recent.menu?.addItem(item)
+        }
+        recent.isEnabled = !history.directories.isEmpty
+    }
+    @objc private func useRecent(_ sender: NSMenuItem) {
+        guard let directory = sender.representedObject as? String else { return }
+        setDirectory(URL(fileURLWithPath: directory, isDirectory: true))
+    }
     @objc private func chooseFolder(_ sender: Any?) {
         let picker = NSOpenPanel(); picker.canChooseFiles = false; picker.canChooseDirectories = true; picker.allowsMultipleSelection = false
         if picker.runModal() == .OK, let url = picker.url { setDirectory(url) }
@@ -58,6 +85,7 @@ final class FilesSearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
         let includeHiddenFolders = hiddenFolders.state == .on
         let term = query.stringValue, includeSubfolders = recursive.state == .on, patterns = filter.stringValue
         do { _ = try SearchEngine.expression(term, options: options) } catch { message.stringValue = "查找失败：\(error.localizedDescription)"; return }
+        history.record(includeSecond: true, directory: directory)
         cancellation?.cancel(); let token = SearchCancellation(); cancellation = token; generation += 1; let run = generation
         hits = []; table.reloadData(); message.stringValue = "正在搜索…"
         let buffers = openDocuments()
