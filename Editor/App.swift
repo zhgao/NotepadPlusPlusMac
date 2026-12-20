@@ -59,6 +59,7 @@ final class SQLTextView: NSTextView {
     let folding = FoldLayout()
     var zoomAnchor: (state: SavedViewport, selection: NSRange, revision: Int?)?
     var pendingViewport: (state: SavedViewport, legacyY: Double?, language: SyntaxLanguage, selection: NSRange, follow: Bool)?
+    var onFoldChange: (() -> Void)?
     var onViewportChange: (() -> Void)?
     // Avoid touching temporary attributes across the entire buffer when none were applied.
     var hasSyntaxColors = false
@@ -446,6 +447,7 @@ final class Document {
     var language: SyntaxLanguage = .plain
     var syntaxGeneration = 0
     let syntaxWorker = LatestWorkQueue()
+    var syntaxCancellation: SearchCancellation?
     let metricsWorker = LatestWorkQueue()
     var metricsGeneration = 0
     var metrics: TextMetrics? = TextMetrics("")
@@ -1153,19 +1155,21 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         scheduleSyntax(editor: editors[current], document: documents[current]); updateStatus()
     }
     private static let syntaxLimit = 500_000
+    static let foldLimit = 2_000_000
     // Wrapped lines and collapsed blocks require consistent geometry above the viewport.
     // For large unwrapped documents AppKit can lay out distant runs independently.
     private func updateLayoutMode(_ editor: NSTextView) {
         guard let layout = editor.layoutManager, let storage = editor.textStorage else { return }
-        let sparse = !wrapsLines && storage.length > Self.syntaxLimit
+        let sparse = !wrapsLines && storage.length > Self.syntaxLimit && !editor.hasCollapsedBlocks
         if layout.allowsNonContiguousLayout != sparse { layout.allowsNonContiguousLayout = sparse }
     }
     func scheduleSyntax(editor: NSTextView, document: Document) {
         document.syntaxGeneration += 1
         document.syntaxWorker.invalidate()
+        document.syntaxCancellation?.cancel()
         let generation = document.syntaxGeneration, text = editor.string, language = document.language
         let length = (text as NSString).length
-        if let view = editor as? SQLTextView, view.folding.language != language || length > Self.syntaxLimit {
+        if let view = editor as? SQLTextView, view.folding.language != language || length > Self.foldLimit {
             view.installFolds([])
             view.folding.language = language
         }
@@ -1175,10 +1179,17 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: length))
             (editor as? SQLTextView)?.hasSyntaxColors = false
         }
-        guard language != .plain, length <= Self.syntaxLimit else { return }
-        document.syntaxWorker.submit(after: 0.15) { [weak editor, weak document] in
-            let tokens = SyntaxHighlighter.tokens(in: text, language: language)
-            let blocks = FoldBlock.parse(text, language: language, tokens: tokens)
+        guard language != .plain, length <= Self.foldLimit else { return }
+        let foldOnly = length > Self.syntaxLimit
+        let cancellation = SearchCancellation()
+        document.syntaxCancellation = cancellation
+        document.syntaxWorker.submit(after: foldOnly ? 0.3 : 0.15) { [weak editor, weak document] in
+            guard !cancellation.isCancelled else { return }
+            let structure = SyntaxHighlighter.tokens(in: text, language: language, foldOnly: foldOnly, cancellation: cancellation)
+            guard !cancellation.isCancelled else { return }
+            let blocks = FoldBlock.parse(text, language: language, tokens: structure, cancellation: cancellation)
+            guard !cancellation.isCancelled else { return }
+            let tokens = foldOnly ? [] : structure
             DispatchQueue.main.async { [weak editor, weak document] in
                 guard let editor, let document, document.syntaxGeneration == generation, editor.string.utf16.elementsEqual(text.utf16), let layout = editor.layoutManager else { return }
                 (editor as? SQLTextView)?.installFolds(blocks)
@@ -1595,6 +1606,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             if active {
                 doc.syntaxGeneration += 1
                 doc.syntaxWorker.invalidate()
+                doc.syntaxCancellation?.cancel()
                 self.clearSQLHighlight(editor)
             } else {
                 self.scheduleSyntax(editor: editor, document: doc)
@@ -1637,6 +1649,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         applyIndentationStyle(to: editor)
         editor.layoutManager?.showsInvisibleCharacters = showsWhitespace
         let ruler = LineRuler(scrollView: scroll, editor: editor); ruler.document = doc; ruler.bookmarkMenu = { [weak self] in self?.makeBookmarkMenu() }; scroll.verticalRulerView = ruler; scroll.hasVerticalRuler = true; scroll.rulersVisible = true
+        editor.onFoldChange = { [weak self, weak editor] in
+            if let editor { self?.updateLayoutMode(editor) }
+        }
         editor.onViewportChange = { [weak self, weak doc] in
             if doc?.dirty == true && self?.recoverySessionLock != nil { self?.scheduleRecovery() }
         }

@@ -7,8 +7,8 @@ struct FoldBlock {
     let start: Int
     let hidden: Range<Int>
 
-    static func parse(_ text: String, language: SyntaxLanguage, tokens: [SyntaxHighlighter.Token]) -> [FoldBlock] {
-        guard language != .plain else { return [] }
+    static func parse(_ text: String, language: SyntaxLanguage, tokens: [SyntaxHighlighter.Token], cancellation: SearchCancellation? = nil) -> [FoldBlock] {
+        guard language != .plain, cancellation?.isCancelled != true else { return [] }
         let metrics = TextMetrics(text), starts = metrics.starts
         var units = Array(text.utf16)
         var ends = [Int: Int]()
@@ -17,7 +17,9 @@ struct FoldBlock {
         func record(_ start: Int, _ end: Int) {
             if end > start { ends[start] = max(ends[start] ?? start, end) }
         }
-        for token in tokens where token.kind == .comment || token.kind == .string {
+        for (index, token) in tokens.enumerated() {
+            if index % 1024 == 0 && cancellation?.isCancelled == true { return [] }
+            guard token.kind == .comment || token.kind == .string else { continue }
             let a = token.range.location, b = NSMaxRange(token.range)
             let first = metrics.lineNumber(at: token.literalStart ?? a) - 1
             let last = metrics.lineNumber(at: b - 1) - 1
@@ -59,6 +61,7 @@ struct FoldBlock {
         var indentation: [(Int, Int)] = []
         var previous = -1
         for (line, start) in starts.enumerated() {
+            if line % 256 == 0 && cancellation?.isCancelled == true { return [] }
             var end = line + 1 < starts.count ? starts[line + 1] : units.count
             while end > start && [9,10,13,32].contains(units[end - 1]) { end -= 1 }
             guard end > start else { continue }
@@ -76,6 +79,7 @@ struct FoldBlock {
             previous = line
             var i = start
             while i < end {
+                if i % 4096 == 0 && cancellation?.isCancelled == true { return [] }
                 let c = units[i]
                 switch c {
                 case 36 where routineEdges.contains(i):
@@ -150,6 +154,7 @@ struct FoldBlock {
         }
         for item in indentation { record(item.1, previous) }
         var parents = [Int](), result = [FoldBlock]()
+        guard cancellation?.isCancelled != true else { return [] }
         for line in ends.keys.sorted() {
             let last = ends[line]!
             while let parent = parents.last, parent <= line { parents.removeLast() }
@@ -352,6 +357,7 @@ extension SQLTextView {
         guard let manager = layoutManager, let storage = textStorage else { return }
         folding.needsRelayout = false
         folding.updateHidden(lines)
+        onFoldChange?()
         onViewportChange?()
         for line in lines where !folding.lines.contains(line) {
             guard let block = folding.blocks[line] else { continue }

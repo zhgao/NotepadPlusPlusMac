@@ -3,11 +3,11 @@ import Foundation
 extension SyntaxHighlighter {
     // Hide delimiters before matching ordinary words and numbers. The mask has
     // exactly the same UTF-16 length as the source, including surrogate pairs.
-    static func maskedSource(_ text: String, language: SyntaxLanguage, tokens: inout [Token]) -> String {
+    static func maskedSource(_ text: String, language: SyntaxLanguage, tokens: inout [Token], cancellation: SearchCancellation? = nil) -> String {
         let units = Array(text.utf16), n = units.count
         if language == .python { return maskedPython(units, tokens: &tokens) }
         if language == .sql {
-            let result = SQLLexer.scan(units, emitBatch: { range in
+            let result = SQLLexer.scan(units, isCancelled: { cancellation?.isCancelled == true }, emitBatch: { range in
                 tokens.append(Token(range: range, kind: .keyword))
             }, delimiter: { range, origin in
                 tokens.append(Token(range: range, kind: .string, literalStart: origin))

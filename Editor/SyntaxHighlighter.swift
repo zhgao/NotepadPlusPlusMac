@@ -39,11 +39,15 @@ enum SyntaxHighlighter {
         .go: Set("break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota".split(separator: " ").map(String.init))
     ]
     static func keywords(for language: SyntaxLanguage) -> Set<String> { words[language] ?? [] }
-    static func tokens(in text: String, language: SyntaxLanguage) -> [Token] {
-        guard language != .plain else { return [] }
+    static func tokens(in text: String, language: SyntaxLanguage, foldOnly: Bool = false,
+                       cancellation: SearchCancellation? = nil) -> [Token] {
+        guard language != .plain, cancellation?.isCancelled != true else { return [] }
         var literals = [Token]()
         let scanned = language == .python || language == .sql || language == .swift || language == .cpp || language == .javascript
-        let source = scanned ? maskedSource(text, language: language, tokens: &literals) : text
+        let source = scanned ? maskedSource(text, language: language, tokens: &literals, cancellation: cancellation) : text
+        // The fold parser reads punctuation and SQL block keywords directly.
+        // Literal scanners also emit GO boundaries and routine delimiters.
+        if foldOnly && scanned { return literals }
         let comment: String
         switch language { case .c, .java, .go: comment = "//[^\\r\\n]*|/\\*[\\s\\S]*?(?:\\*/|$)"; default: comment = "(?!)" }
         let string: String
@@ -54,7 +58,8 @@ enum SyntaxHighlighter {
         case .go: string = "`[^`]*`?|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?|'(?:\\\\.|[^'\\\\\\r\\n])*'?"
         default: string = "\"(?:\\\\.|[^\"\\\\\\r\\n])*\"?"
         }
-        let pattern = "(?<comment>\(comment))|(?<string>\(string))|(?<number>\\b(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\\b)|(?<word>\\b[A-Za-z_][A-Za-z_0-9]*\\b)"
+        var pattern = "(?<comment>\(comment))|(?<string>\(string))|(?<number>\\b(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\\b)|(?<word>\\b[A-Za-z_][A-Za-z_0-9]*\\b)"
+        if foldOnly { pattern = "(?<comment>\(comment))|(?<string>\(string))" }
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let ns = text as NSString
         let ordinary: [Token] = regex.matches(in: source, range: NSRange(location: 0, length: ns.length)).compactMap { m in
