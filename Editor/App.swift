@@ -398,6 +398,13 @@ final class LineRuler: NSRulerView {
 }
 
 final class Document {
+    lazy var saveWorker = LatestWorkQueue()
+    var pendingSave: UUID?
+    func cancelSavePreparation() {
+        guard pendingSave != nil else { return }
+        pendingSave = nil
+        saveWorker.invalidate()
+    }
     var logMonitor: LogMonitor?
     lazy var logEncodingWorker = LatestWorkQueue()
     let id = UUID()
@@ -809,6 +816,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         appMenu.addItem(withTitle: "退出 Notepad++Mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = NSMenuItem(); bar.addItem(file); let menu = NSMenu(title: "文件"); file.submenu = menu
         for (title, action, key) in [("新建", #selector(newDocument(_:)), "n"), ("打开…", #selector(openDocument(_:)), "o"), ("保存", #selector(saveDocument(_:)), "s"), ("全部保存", #selector(saveAll(_:)), ""), ("另存为…", #selector(saveAs(_:)), "S"), ("关闭标签", #selector(closeTab(_:)), "w")] { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        menu.addItem(withTitle: "取消当前保存准备", action: #selector(cancelPreparingSave(_:)), keyEquivalent: "").target = self
         addFileActions(to: menu)
         menu.addItem(withTitle: "加载会话…", action: #selector(loadSessionFile(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "保存会话…", action: #selector(saveSessionFile(_:)), keyEquivalent: "").target = self
@@ -974,6 +982,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard let original = doc.diskSnapshot else { let alert = NSAlert(); alert.messageText = "没有原始文件可重新读取"; alert.runModal(); return }
         guard let text = TextFileCodec.decode(original, as: format) else { let alert = NSAlert(); alert.messageText = "无法按所选编码无损读取"; alert.runModal(); return }
         if doc.dirty { let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "放弃当前未保存的更改？"; alert.informativeText = "重新读取将使用打开或上次保存时的文件内容。"; alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "放弃更改"); guard alert.runModal() == .alertSecondButtonReturn else { return } }
+        doc.cancelSavePreparation()
         doc.encodingWarning = nil
         editor.string = text; editor.undoManager?.removeAllActions(); doc.bookmarks.positions.removeAll(); doc.format = format; doc.dirty = TextFileCodec.encode(text, format: format) != original
         editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
@@ -1022,6 +1031,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(cancelPreparingSave(_:)) {
+            return documents.indices.contains(current) && documents[current].pendingSave != nil
+        }
         if let enabled = validateLogAction(menuItem) { return enabled }
         if menuItem.action == #selector(saveCopy(_:)) { return documents.indices.contains(current) }
         if menuItem.action == #selector(renameFile(_:)) || menuItem.action == #selector(revealFile(_:)) ||
@@ -1633,10 +1645,12 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         scheduleMetrics(editor: editor, document: doc)
         refresh()
     }
-    @objc func saveDocument(_ sender: Any?) { _ = save(current, forcePanel: false) }
+    @objc func saveDocument(_ sender: Any?) {
+        if !prepareLargeSave(current) { _ = save(current, forcePanel: false) }
+    }
     @objc func saveAs(_ sender: Any?) { _ = save(current, forcePanel: true) }
     var confirmAmbiguousEncoding: ((String) -> Bool)?
-    private func confirmEncoding(_ warning: String, document: Document) -> Bool {
+    func confirmEncoding(_ warning: String, document: Document) -> Bool {
         if let confirmAmbiguousEncoding { return confirmAmbiguousEncoding(warning) }
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -1665,6 +1679,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         guard documents.indices.contains(i) else { return false }
         let doc = documents[i], editor = editors[i], originalURL = doc.url
         guard doc.logMonitor == nil || copyTo != nil else { return false }
+        if copyTo == nil && doc.pendingSave != nil { doc.cancelSavePreparation(); updateStatus() }
         let baseline = doc.diskSnapshot, originalTarget = doc.diskTargetURL, format = doc.format
         func committedText() -> String { (editor as? SQLTextView)?.committedString ?? editor.string }
         let committed = committedText()
@@ -1685,7 +1700,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             func validateDocument() throws {
                 guard documents.indices.contains(i), documents[i] === doc, editors[i] === editor,
                       doc.url == originalURL, doc.diskTargetURL == originalTarget, doc.diskSnapshot == baseline,
-                      doc.format == format, committedText().utf16.elementsEqual(committed.utf16) else {
+                      doc.format == format, (committedText() as NSString).isEqual(to: committed) else {
                     throw FileSaveSafety.SaveError.documentChanged
                 }
                 if documents.indices.contains(where: { $0 != i && documents[$0].diskTargetURL == destination }) {
@@ -1762,6 +1777,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     func applyReload(_ index: Int, target: URL, data: Data, text: String) {
         let document = documents[index]
+        document.cancelSavePreparation()
         let editor = editors[index]
         let ns = text as NSString
         let cursor = min(editor.selectedRange().location, ns.length)
@@ -1841,6 +1857,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             guard confirmClose(index) else { return }
         }
         for index in targets.reversed() {
+            documents[index].cancelSavePreparation()
             editors[index].undoManager?.removeAllActions()
             tabs.removeTabViewItem(tabs.tabViewItem(at: index))
             documents.remove(at: index)
@@ -1994,7 +2011,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         typingModeButton.title = editor.isEditable ? (overwriting ? "OVR" : "INS") : "只读"
         typingModeButton.isEnabled = editor.isEditable && !editor.hasMarkedText()
         typingModeButton.toolTip = editor.isEditable ? (overwriting ? "覆盖输入，点击切换到插入模式" : "插入模式，点击切换到覆盖输入") : "当前标签只读"
-        let opening = (document.logMonitor?.label ?? "") + (fileOpening.active.map { " 正在打开 " + $0.url.lastPathComponent + "  |" } ?? "")
+        let opening = (document.pendingSave == nil ? "" : " 正在准备保存  |") + (document.logMonitor?.label ?? "") + (fileOpening.active.map { " 正在打开 " + $0.url.lastPathComponent + "  |" } ?? "")
         guard let metrics = document.metrics, metrics.length == text.length else {
             status.stringValue = opening + "  \(document.language.rawValue)       |       长度：\(text.length)    行列统计中…       |       \(encodingLabel)\(selectionMode)"
             return
