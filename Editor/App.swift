@@ -22,11 +22,37 @@ final class SQLTextView: NSTextView {
         super.drawInsertionPoint(in: underline, color: color, turnedOn: flag)
     }
     var onDropURLs: (([URL]) -> Void)?
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { DocumentTabView.droppedFileURLs(from: sender.draggingPasteboard).isEmpty ? super.draggingEntered(sender) : .copy }
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        let types = super.acceptableDragTypes
+        return types.contains(.fileURL) ? types : types + [.fileURL]
+    }
+    override func updateDragTypeRegistration() {
+        super.updateDragTypeRegistration()
+        if !registeredDraggedTypes.contains(.fileURL) {
+            registerForDraggedTypes(registeredDraggedTypes + [.fileURL])
+        }
+    }
+    private func fileDrag(_ sender: NSDraggingInfo) -> NSDragOperation? {
+        guard sender.draggingPasteboard.availableType(from: [.fileURL]) != nil else { return nil }
+        return onDropURLs != nil && sender.draggingSourceOperationMask.contains(.copy) ? .copy : []
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileDrag(sender) ?? super.draggingEntered(sender)
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileDrag(sender) ?? super.draggingUpdated(sender)
+    }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let operation = fileDrag(sender) { return operation == .copy }
+        return super.prepareForDragOperation(sender)
+    }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let operation = fileDrag(sender) else { return super.performDragOperation(sender) }
+        guard operation == .copy, let onDropURLs else { return false }
         let urls = DocumentTabView.droppedFileURLs(from: sender.draggingPasteboard)
-        guard !urls.isEmpty else { return super.performDragOperation(sender) }
-        guard let onDropURLs else { return false }; onDropURLs(urls); return true
+        guard !urls.isEmpty else { return false }
+        onDropURLs(urls)
+        return true
     }
     private let documentUndoManager = UndoManager()
     override var undoManager: UndoManager? { documentUndoManager }
@@ -484,6 +510,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     private var recoveryErrorReported = false
     private var recoverySessionLock: RecoverySessionLock?
     private var pendingOpenURLs: [URL] = []
+    weak var startupBlank: Document?
     var recoveryDiscoveryEnabled = true
     var sessionPersistenceEnabled = true
     var sessionDirectoryOverride: URL?
@@ -565,6 +592,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         workspaceBody.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         statusRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -16).isActive = true
         newDocument(nil)
+        startupBlank = documents[current]
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         if sessionPersistenceEnabled { restoreSavedSession() }
@@ -690,7 +718,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         if window == nil { pendingOpenURLs.append(contentsOf: urls) }
-        else { openDroppedURLs(urls) }
+        else {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            openDroppedURLs(urls)
+        }
     }
     func startRecoveryDiscovery() {
         guard let url = recoveryURL else { return }

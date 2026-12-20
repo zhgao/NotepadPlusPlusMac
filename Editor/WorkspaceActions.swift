@@ -50,6 +50,20 @@ extension App {
         var folders: [URL] = [], files: [URL] = []
         for url in urls where url.isFileURL { var directory: ObjCBool = false; if FileManager.default.fileExists(atPath: url.path, isDirectory: &directory), directory.boolValue { folders.append(url) } else { files.append(url) } }
         if !folders.isEmpty { addWorkspaceFolders(folders) }
-        if !files.isEmpty { openFiles(files) }
+        guard !files.isEmpty else { return }
+        let initial = documents.count == 1 ? startupBlank : nil
+        openFiles(files) { [weak self, weak initial] _ in
+            // A large file may finish opening after the user has typed or
+            // customized the initial tab. Never discard a new or restored tab.
+            guard let self, let initial, self.startupBlank === initial else { return }
+            self.startupBlank = nil
+            guard let index = self.documents.firstIndex(where: { $0 === initial }),
+                  initial.url == nil, !initial.dirty, initial.language == .plain,
+                  initial.bookmarks.lines.isEmpty, initial.format == .utf8 else { return }
+            let editor = self.editors[index]
+            guard editor.isEditable, editor.string.isEmpty, !editor.hasMarkedText(),
+                  editor.undoManager?.canUndo != true, editor.undoManager?.canRedo != true else { return }
+            self.closeDocuments([index], confirming: { _ in true })
+        }
     }
 }

@@ -11,8 +11,23 @@ final class DocumentTabView: NSTabView {
     override init(frame frameRect: NSRect) { super.init(frame: frameRect); registerForDraggedTypes([.fileURL]) }
     required init?(coder: NSCoder) { super.init(coder: coder); registerForDraggedTypes([.fileURL]) }
     static func droppedFileURLs(from board: NSPasteboard) -> [URL] { guard board.availableType(from: [.fileURL]) != nil else { return [] }; return (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? [] }
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { Self.droppedFileURLs(from: sender.draggingPasteboard).isEmpty ? [] : .copy }
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { let urls = Self.droppedFileURLs(from: sender.draggingPasteboard); guard !urls.isEmpty else { return false }; onDropURLs?(urls); return true }
+    static func fileOperation(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard sender.draggingSourceOperationMask.contains(.copy),
+              sender.draggingPasteboard.availableType(from: [.fileURL]) != nil else { return [] }
+        return .copy
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        onDropURLs == nil ? [] : Self.fileOperation(sender)
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard Self.fileOperation(sender) == .copy, let onDropURLs else { return false }
+        let urls = Self.droppedFileURLs(from: sender.draggingPasteboard)
+        guard !urls.isEmpty else { return false }
+        onDropURLs(urls)
+        return true
+    }
 
     override func mouseDown(with event: NSEvent) {
         let start = convert(event.locationInWindow, from: nil)

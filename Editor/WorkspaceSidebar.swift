@@ -221,6 +221,6 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
         menu.removeAllItems()
         for (title, action) in [("打开或展开", #selector(activateSelection(_:))), ("刷新工作区", #selector(refresh(_:))), ("从工作区移除根目录", #selector(removeRoot(_:)))] { let item = menu.addItem(withTitle: title, action: action, keyEquivalent: ""); item.target = self; item.isEnabled = action != #selector(removeRoot(_:)) || (outline.item(atRow: outline.selectedRow) as? WorkspaceNode)?.parent == nil }
     }
-    func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation { DocumentTabView.droppedFileURLs(from: info.draggingPasteboard).isEmpty ? [] : .copy }
-    func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool { let urls = DocumentTabView.droppedFileURLs(from: info.draggingPasteboard); guard !urls.isEmpty else { return false }; onOpen(urls); return true }
+    func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation { DocumentTabView.fileOperation(info) }
+    func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool { guard DocumentTabView.fileOperation(info) == .copy else { return false }; let urls = DocumentTabView.droppedFileURLs(from: info.draggingPasteboard); guard !urls.isEmpty else { return false }; onOpen(urls); return true }
 }
