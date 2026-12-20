@@ -37,7 +37,7 @@ extension SyntaxHighlighter {
         var swiftRegex = SwiftRegexScanner(units)
         let js = language == .javascript
         let open: UInt16 = js ? 123 : 40, close: UInt16 = js ? 125 : 41
-        var expectsExpression = true
+        var slash = JavaScriptSlashContext()
         func lineBreak(_ c: UInt16) -> Bool {
             c == 10 || c == 13 || (js && (c == 0x2028 || c == 0x2029))
         }
@@ -73,7 +73,7 @@ extension SyntaxHighlighter {
                     i += 1
                     emit(start, .string, literalStart: origin)
                     i += 1
-                    expectsExpression = true
+                    slash.position = .expression
                     return
                 }
                 if units[i] == 92 {
@@ -99,7 +99,7 @@ extension SyntaxHighlighter {
                 }
                 i += 1
             }
-            if js { expectsExpression = false }
+            if js { slash.position = .value }
             if i > start { emit(start, .string, literalStart: origin) }
         }
         while i < n {
@@ -136,10 +136,10 @@ extension SyntaxHighlighter {
             }
             if js {
                 let c = units[i]
-                if c == 47 && expectsExpression, let end = regexEnd(i) {
+                if c == 47 && slash.canStartRegex, let end = regexEnd(i) {
                     i = end
                     emit(start, .string)
-                    expectsExpression = false
+                    slash.position = .value
                     continue
                 }
                 if c == 96 || c == 34 || c == 39 {
@@ -147,24 +147,29 @@ extension SyntaxHighlighter {
                     scanString(start, quote: c, hashes: 0, size: 1, origin: start)
                     continue
                 }
-                // Comments and whitespace preserve the preceding token's context.
-                if c <= 32 || lineBreak(c) { i += 1; continue }
-                func identifier(_ unit: UInt16) -> Bool {
-                    (97...122).contains(unit | 32) || (48...57).contains(unit) ||
-                        unit == 95 || unit == 36 || (unit >= 128 && !lineBreak(unit))
-                }
-                if identifier(c) {
-                    repeat { i += 1 } while identifier(at(i))
-                    switch String(decoding: units[start..<i], as: UTF16.self) {
-                    case "return", "throw", "case", "yield", "await", "typeof", "void",
-                         "delete", "in", "instanceof", "new", "else", "do":
-                        expectsExpression = true
-                    default: expectsExpression = false
-                    }
+                // Whitespace and comments do not consume a pending control header.
+                if JavaScriptSlashContext.isSpace(c) { i += 1; continue }
+                if JavaScriptSlashContext.isIdentifierUnit(c) {
+                    repeat { i += 1 } while JavaScriptSlashContext.isIdentifierUnit(at(i))
+                    slash.word(String(decoding: units[start..<i], as: UTF16.self))
                     continue
                 }
-                if (c == 43 || c == 45) && at(i + 1) == c { i += 2; continue }
-                expectsExpression = c != 41 && c != 93 && c != 125 && c != 46
+                if (c == 43 || c == 45) && at(i + 1) == c {
+                    slash.position = slash.canStartRegex ? .expression : .value
+                    i += 2
+                    continue
+                }
+                if c == 46 && at(i + 1) == 46 && at(i + 2) == 46 {
+                    slash.position = .expression
+                    i += 3
+                    continue
+                }
+                if c == 61 && at(i + 1) == 62 {
+                    slash.position = .arrow
+                    i += 2
+                    continue
+                }
+                slash.punctuation(c)
                 i += 1
                 continue
             }
@@ -198,5 +203,78 @@ extension SyntaxHighlighter {
             scanString(start, quote: quote, hashes: hashes, size: size, origin: start)
         }
         return String(decoding: mask, as: UTF16.self)
+    }
+}
+
+// A control header introduces a statement. A call with identical punctuation
+// produces a value. Keep that distinction across nested calls and comments.
+private struct JavaScriptSlashContext {
+    enum Position {
+        case statement, expression, value, member, control, forHeader, arrow
+        case functionDeclaration, functionExpression, declarationBody, expressionBody, asyncDeclaration
+    }
+    var position = Position.statement
+    private var parentheses = [Position]()
+    private var braces = [Position]()
+    var canStartRegex: Bool { position != .value && position != .member && position != .asyncDeclaration }
+
+    static func isSpace(_ c: UInt16) -> Bool {
+        switch c {
+        case 0...32, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF: return true
+        default: return false
+        }
+    }
+
+    static func isIdentifierUnit(_ c: UInt16) -> Bool {
+        (97...122).contains(c | 32) || (48...57).contains(c) ||
+            c == 95 || c == 36 || (c >= 128 && !isSpace(c))
+    }
+
+    mutating func word(_ word: String) {
+        if position == .member { position = .value; return }
+        if position == .functionDeclaration || position == .functionExpression { return }
+        if position == .forHeader && word == "await" { return }
+        switch word {
+        case "if", "while", "switch", "catch", "with": position = .control
+        case "for": position = .forHeader
+        case "export" where position == .statement, "default" where position == .statement:
+            position = .statement
+        case "async" where position == .statement: position = .asyncDeclaration
+        case "function":
+            position = position == .statement || position == .asyncDeclaration ? .functionDeclaration : .functionExpression
+        case "else", "do", "try", "finally": position = .statement
+        case "return", "throw", "case", "yield", "await", "typeof", "void",
+             "delete", "in", "instanceof", "new": position = .expression
+        case "of" where parentheses.last == .forHeader && position == .value: position = .expression
+        default: position = .value
+        }
+    }
+
+    mutating func punctuation(_ c: UInt16) {
+        switch c {
+        case 40: // (
+            switch position {
+            case .control, .forHeader, .functionDeclaration, .functionExpression: parentheses.append(position)
+            default: parentheses.append(.value)
+            }
+            position = .expression
+        case 41: // )
+            switch parentheses.popLast() {
+            case .control, .forHeader: position = .statement
+            case .functionDeclaration: position = .declarationBody
+            case .functionExpression: position = .expressionBody
+            default: position = .value
+            }
+        case 123: // { ... } can close a statement block or produce a value.
+            let block = position == .statement || position == .declarationBody || position == .control
+            braces.append(block ? .statement : .value)
+            position = block || position == .arrow || position == .expressionBody ? .statement : .expression
+        case 125: position = braces.popLast() ?? .value
+        case 59: position = .statement
+        case 93: position = .value
+        case 46: position = .member
+        case 42 where position == .functionDeclaration || position == .functionExpression: break
+        default: position = .expression
+        }
     }
 }
