@@ -56,18 +56,24 @@ extension App {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: retry)
     }
 
-    func checkOpenFilesForChanges(currentOnly: Bool = false) {
+    func checkOpenFilesForChanges(currentOnly: Bool = false, changedPaths: Set<String>? = nil) {
+        func included(_ url: URL) -> Bool {
+            externalCheckPending || changedPaths?.contains(url.standardizedFileURL.path) != false
+        }
+        for (index, doc) in documents.enumerated() where doc.logMonitor != nil && (!currentOnly || index == current) {
+            if let url = doc.url, included(url) { readLog(index) }
+        }
         guard window?.isKeyWindow == true, NSApp.modalWindow == nil else { deferUntilForeground(); return }
         guard !externalCheckRunning else { externalCheckPending = true; return }
         let onlyCurrent = currentOnly && !externalCheckPending
         deferredExternalCheck?.cancel()
         deferredExternalCheck = nil
-        externalCheckPending = false
         let selected = current
         let inputs = documents.enumerated().compactMap { index, doc -> (UUID, URL, Data)? in
-            guard !onlyCurrent || index == selected, let url = doc.url, let snapshot = doc.diskSnapshot else { return nil }
+            guard doc.logMonitor == nil, !onlyCurrent || index == selected, let url = doc.url, included(url), let snapshot = doc.diskSnapshot else { return nil }
             return (doc.id, url, snapshot)
         }
+        externalCheckPending = false
         guard !inputs.isEmpty else { return }
         externalCheckRunning = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -80,7 +86,7 @@ extension App {
     }
 
     private func indexForChange(_ change: ExternalChange) -> Int? {
-        documents.firstIndex { $0.id == change.id && $0.url == change.url && $0.diskSnapshot == change.snapshot }
+        documents.firstIndex { $0.logMonitor == nil && $0.id == change.id && $0.url == change.url && $0.diskSnapshot == change.snapshot }
     }
 
     private func finishChecking() {

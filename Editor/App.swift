@@ -398,6 +398,8 @@ final class LineRuler: NSRulerView {
 }
 
 final class Document {
+    var logMonitor: LogMonitor?
+    lazy var logEncodingWorker = LatestWorkQueue()
     let id = UUID()
     var lastNotifiedDiskChange: Data?
     var onBookmarkChange: (() -> Void)?
@@ -494,9 +496,9 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var externalBatchHandler: (([ExternalChange]) -> ExternalChoice)?
     var fileMonitoringEnabled = false
     var externalChangeHandler: ((Document, URL, FileChangeCheck.Observation) -> Void)?
-    private lazy var fileWatcher = FileSystemWatcher(auditInterval: .seconds(2)) { [weak self] in
-        DispatchQueue.main.async { [weak self] in self?.checkOpenFilesForChanges() }
-    }
+    private lazy var fileWatcher = FileSystemWatcher(auditInterval: .seconds(2), onPathsChanged: { [weak self] paths in
+        DispatchQueue.main.async { [weak self] in self?.checkOpenFilesForChanges(changedPaths: paths) }
+    })
     private let viewPreferences: UserDefaults
 
     override convenience init() {
@@ -645,7 +647,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
             let fingerprint = doc.dirty ? nil : doc.diskSnapshot.map(SessionFingerprint.of)
             var item = SavedSession.Item(path: doc.url?.path ?? "", cursor: range.location, language: doc.language.rawValue, bookmarks: doc.bookmarks.lines.sorted(), bookmarkFingerprint: fingerprint)
             item.encoding = doc.format.rawValue
-            item.readOnly = !editor.isEditable
+            item.readOnly = !(doc.logMonitor?.wasEditable ?? editor.isEditable)
             item.selectionLength = range.length
             item.selections = (editor as? SQLTextView)?.savedSelections
             item.scrollY = Double(editor.enclosingScrollView?.contentView.bounds.minY ?? 0)
@@ -903,6 +905,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         vm.addItem(withTitle: "上一个标签", action: #selector(previousTab(_:)), keyEquivalent: "{")
         vm.addItem(withTitle: "标签向左移动", action: #selector(moveTabLeft(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "标签向右移动", action: #selector(moveTabRight(_:)), keyEquivalent: "")
+        vm.addItem(withTitle: "监视文件并跟随末尾", action: #selector(toggleLogMonitor(_:)), keyEquivalent: "").target = self
+        vm.addItem(withTitle: "暂停跟随", action: #selector(pauseLogMonitor(_:)), keyEquivalent: "").target = self
         vm.addItem(withTitle: "只读编辑模式", action: #selector(toggleReadOnly(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "显示空白字符", action: #selector(toggleWhitespace(_:)), keyEquivalent: "")
         vm.addItem(withTitle: "设置列边界…", action: #selector(configureVerticalEdges(_:)), keyEquivalent: "")
@@ -957,7 +961,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func convertEncoding(_ sender: NSMenuItem) {
         guard documents.indices.contains(current), TextFileCodec.Format.allCases.indices.contains(sender.tag) else { return }
         let doc = documents[current], format = TextFileCodec.Format.allCases[sender.tag]
-        guard format != doc.format else { return }
+        guard doc.logMonitor == nil, format != doc.format else { return }
         guard TextFileCodec.encode(editors[current].string, format: format) != nil else {
             let alert = NSAlert(); alert.messageText = "无法无损转换编码"; alert.informativeText = "当前文本包含目标编码无法表示的字符。"; alert.runModal(); return
         }
@@ -966,6 +970,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     @objc func reopenEncoding(_ sender: NSMenuItem) {
         guard documents.indices.contains(current), TextFileCodec.Format.allCases.indices.contains(sender.tag) else { return }
         let doc = documents[current], editor = editors[current], format = TextFileCodec.Format.allCases[sender.tag]
+        guard doc.logMonitor == nil else { return }
         guard let original = doc.diskSnapshot else { let alert = NSAlert(); alert.messageText = "没有原始文件可重新读取"; alert.runModal(); return }
         guard let text = TextFileCodec.decode(original, as: format) else { let alert = NSAlert(); alert.messageText = "无法按所选编码无损读取"; alert.runModal(); return }
         if doc.dirty { let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "放弃当前未保存的更改？"; alert.informativeText = "重新读取将使用打开或上次保存时的文件内容。"; alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "放弃更改"); guard alert.runModal() == .alertSecondButtonReturn else { return } }
@@ -975,7 +980,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         scheduleSyntax(editor: editor, document: doc); scheduleMetrics(editor: editor, document: doc); clearSQLHighlight(editor); refresh(); scheduleRecovery()
     }
     @objc func convertLineEndings(_ sender: NSMenuItem) {
-        guard editors.indices.contains(current), LineEnding.allCases.indices.contains(sender.tag) else { return }
+        guard editors.indices.contains(current), editors[current].isEditable, LineEnding.allCases.indices.contains(sender.tag) else { return }
         let editor = editors[current], old = editor.string
         let converted = LineEnding.convert(old, to: LineEnding.allCases[sender.tag])
         guard old != converted else { return }
@@ -1008,6 +1013,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editors[current].undoManager?.redo()
     }
     @objc func toggleReadOnly(_ sender: Any?) {
+        guard documents.indices.contains(current), documents[current].logMonitor == nil else { return }
         guard editors.indices.contains(current) else { return }
         (editors[current] as? SQLTextView)?.finishComposition(nil)
         editors[current].isEditable.toggle()
@@ -1016,6 +1022,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         updateStatus()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if let enabled = validateLogAction(menuItem) { return enabled }
         if menuItem.action == #selector(saveCopy(_:)) { return documents.indices.contains(current) }
         if menuItem.action == #selector(renameFile(_:)) || menuItem.action == #selector(revealFile(_:)) ||
             menuItem.action == #selector(copyFileInfo(_:)) {
@@ -1657,6 +1664,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     func save(_ i: Int, forcePanel: Bool, copyTo: URL? = nil) -> Bool {
         guard documents.indices.contains(i) else { return false }
         let doc = documents[i], editor = editors[i], originalURL = doc.url
+        guard doc.logMonitor == nil || copyTo != nil else { return false }
         let baseline = doc.diskSnapshot, originalTarget = doc.diskTargetURL, format = doc.format
         func committedText() -> String { (editor as? SQLTextView)?.committedString ?? editor.string }
         let committed = committedText()
@@ -1743,7 +1751,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         }
     }
     func reloadFromDisk(_ index: Int) throws {
-        guard documents.indices.contains(index), let url = documents[index].url else { return }
+        guard documents.indices.contains(index), documents[index].logMonitor == nil, let url = documents[index].url else { return }
         let document = documents[index]
         let target = url.standardizedFileURL.resolvingSymlinksInPath()
         let data = try Data(contentsOf: target)
@@ -1858,6 +1866,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
               (editor as? SQLTextView)?.updatingPreview != true,
               let i = editors.firstIndex(of: editor) else { return }
         let doc = documents[i], wasDirty = doc.dirty
+        if doc.logMonitor != nil { stopLogMonitor(i) }
         doc.dirty = true
         clearSQLHighlight(editor)
         scheduleSyntax(editor: editor, document: doc)
@@ -1985,7 +1994,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         typingModeButton.title = editor.isEditable ? (overwriting ? "OVR" : "INS") : "只读"
         typingModeButton.isEnabled = editor.isEditable && !editor.hasMarkedText()
         typingModeButton.toolTip = editor.isEditable ? (overwriting ? "覆盖输入，点击切换到插入模式" : "插入模式，点击切换到覆盖输入") : "当前标签只读"
-        let opening = fileOpening.active.map { " 正在打开 " + $0.url.lastPathComponent + "  |" } ?? ""
+        let opening = (document.logMonitor?.label ?? "") + (fileOpening.active.map { " 正在打开 " + $0.url.lastPathComponent + "  |" } ?? "")
         guard let metrics = document.metrics, metrics.length == text.length else {
             status.stringValue = opening + "  \(document.language.rawValue)       |       长度：\(text.length)    行列统计中…       |       \(encodingLabel)\(selectionMode)"
             return

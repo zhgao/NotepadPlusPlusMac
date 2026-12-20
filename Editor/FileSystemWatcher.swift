@@ -36,18 +36,24 @@ final class FileSystemWatcher {
     private var pending: DispatchWorkItem?
     private var burstDeadline: DispatchTime?
     private var generation = 0
-    private let onChange: () -> Void
+    private let onChange: (Set<String>) -> Void
     private let openWatch: (String) -> Int32
     private let auditInterval: DispatchTimeInterval?
     private var audit: DispatchSourceTimer?
     private var stamps: [String: FileStamp] = [:]
 
-    init(auditInterval: DispatchTimeInterval? = nil,
+    convenience init(auditInterval: DispatchTimeInterval? = nil,
          openWatch: @escaping (String) -> Int32 = { open($0, O_EVTONLY | O_CLOEXEC) },
          onChange: @escaping () -> Void) {
+        self.init(auditInterval: auditInterval, openWatch: openWatch, onPathsChanged: { _ in onChange() })
+    }
+
+    init(auditInterval: DispatchTimeInterval?,
+         openWatch: @escaping (String) -> Int32 = { open($0, O_EVTONLY | O_CLOEXEC) },
+         onPathsChanged: @escaping (Set<String>) -> Void) {
         self.openWatch = openWatch
         self.auditInterval = auditInterval
-        self.onChange = onChange
+        self.onChange = onPathsChanged
         queue.setSpecific(key: queueKey, value: 1)
     }
     func setFiles(_ urls: [URL]) {
@@ -58,7 +64,7 @@ final class FileSystemWatcher {
             self.files = paths
             self.configureAudit()
             self.reconcile()
-            if !paths.isEmpty { self.onChange() }
+            if !paths.isEmpty { self.onChange(paths) }
         }
     }
     func stop() {
@@ -150,9 +156,15 @@ final class FileSystemWatcher {
             guard let self, self.generation == run, !self.files.isEmpty else { return }
             self.pending = nil
             self.burstDeadline = nil
-            if self.audit != nil { self.stamps = self.snapshot() }
+            var changed = self.files
+            if self.audit != nil {
+                let current = self.snapshot()
+                changed = self.files.filter { self.stamps[$0] != current[$0] }
+                self.stamps = current
+            }
             self.reconcile()
-            self.onChange()
+            // A vnode notification with no metadata delta may still be a real write.
+            self.onChange(changed.isEmpty ? self.files : changed)
         }
         pending = work
         queue.asyncAfter(deadline: deadline, execute: work)
