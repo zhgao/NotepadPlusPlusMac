@@ -144,6 +144,22 @@ SQL 折叠参考 [Windows 版 SQL 折叠规则](https://github.com/notepad-plus-
 
 SQL 列值关联高亮参考 [SQL Column Highlighter](https://github.com/zhgao/npp-sql-column-highlighter)：在 INSERT 语句中单击列名高亮每行对应值，双击值反查列名；可在 SQL 菜单关闭。关联解析支持 PostgreSQL 的 `$tag$...$tag$` 和 `OVERRIDING SYSTEM VALUE`、MySQL 的 `INSERT IGNORE`、SQLite 的 `INSERT OR REPLACE`、SQL Server 的 `#temp` 及 Oracle 的 `q'[ ... ]'` 引号。可识别嵌套块注释和 CR-only 换行。点击注释不会触发关联，列值数量不符的行会跳过。仅针对有显式列名的 INSERT VALUES，尚未覆盖所有方言。
 
+[Oracle 多表插入](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/INSERT.html)支持 `INSERT ALL`、`INSERT FIRST` 和直接从 `WHEN` 开始的条件插入。每个目标表单独关联，条件和末尾查询不参与。下例中单击第一个 `label` 只会标出 `'通过'`，双击 `'复核'` 则定位第二个表的 `label`。
+
+```sql
+INSERT FIRST
+  WHEN score >= 80 THEN INTO accepted (id, label) VALUES (n, '通过')
+  ELSE INTO pending (label, id) VALUES ('复核', n)
+SELECT n, score FROM results;
+```
+
+[MySQL 插入语法](https://dev.mysql.com/doc/refman/8.4/en/insert.html)支持指定分区、带 IGNORE 时省略 INTO，以及多行 ROW 构造器。下例中单击 `label` 会同时标出两个值，点击分区名不会触发关联。
+
+```sql
+INSERT IGNORE items PARTITION (p0, p1) (id, label)
+VALUES ROW(1, '甲'), ROW(2, '乙');
+```
+
 SQL Server 的 [OUTPUT 子句](https://learn.microsoft.com/en-us/sql/t-sql/queries/output-clause-transact-sql?view=sql-server-ver17) 可以写入另一张表，也可以返回结果。编辑器在显式列名的 `INSERT INTO … VALUES` 中识别这两种写法，包含 `WITH (TABLOCK)` 一类表提示。下例中单击 `label` 会高亮两个中文值，反查第二个值会定位到插入列 `label`。输出表的列名 `auditName` 不参与关联。
 
 ```sql
@@ -198,6 +214,8 @@ INSERT INTO audit (id, label) VALUES (2, '乙');
 ```sql
 IF @ready = 1 INSERT INTO t (id, label) VALUES (0, N'旧') ELSE INSERT TOP (2) #t (id, label) OUTPUT INSERTED.id INTO @log (audit) VALUES (1, N'甲'), (2, N'乙')
 ```
+
+`Tests/SQLBatchBenchmark.swift` 使用合成脚本测试编辑器解析性能。优化构建下，含 50,000 个 INTO 分支的 INSERT ALL 样本首尾按列查值的中位耗时为 9.41 和 29.94 毫秒，29,000 条 MySQL 分区插入的样本为 4.51 和 8.31 毫秒。首尾各测五次，同时检查反向定位。数据不含窗口绘制，样本用于编辑器压力测试，未在数据库执行。
 
 `Tests/SQLBatchBenchmark.swift` 的 PL/pgSQL 样本在一个过程中包含 41,000 条 INSERT，共 1,927,069 个 UTF-16 单元。本机优化构建首尾各运行五次，按列查值的中位耗时为 16.95 和 20.40 毫秒，每次也核对了反向定位。计时不含界面绘制。
 

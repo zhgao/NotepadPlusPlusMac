@@ -196,10 +196,98 @@ struct SQLColumnHighlighter {
             }
             guard command == "INSERT" else { return nil }
         }
+        // Oracle multi-table inserts can repeat column names in every INTO.
+        // Find the arm containing the caret, skipping entire expression lists.
+        // A WHEN condition may itself contain a CASE ... WHEN ... THEN ... END.
+        func multiTarget(_ modifier: String) -> String? {
+            var part = modifier == "WHEN" ? modifier : token()
+            let conditional = part == "WHEN"
+            guard conditional || (modifier == "ALL" && part == "INTO") else { return nil }
+            var fallback = false, sawTarget = false
+            while let word = part, tokenStart <= position {
+                switch word {
+                case "WHEN":
+                    guard conditional, !fallback else { return nil }
+                    var cases = 0, hasCondition = false
+                    condition: while true {
+                        guard let term = token(), tokenStart <= position else { return nil }
+                        switch term {
+                        case "(":
+                            guard let last = close(i - 1), last < position else { return nil }
+                            i = last + 1
+                        case "CASE": cases += 1
+                        case "END":
+                            guard cases > 0 else { return nil }
+                            cases -= 1
+                        case "THEN" where cases == 0:
+                            guard hasCondition else { return nil }
+                            break condition
+                        case "INTO", "SELECT", "INSERT": return nil
+                        default: break
+                        }
+                        hasCondition = true
+                    }
+                    guard token() == "INTO" else { return nil }
+                    part = "INTO"
+                    continue
+                case "ELSE":
+                    guard conditional, sawTarget, !fallback, token() == "INTO" else { return nil }
+                    fallback = true
+                    part = "INTO"
+                    continue
+                case "INTO":
+                    sawTarget = true
+                    let begin = i
+                    part = nil
+                    // Skip unrelated arms without allocating a String per token.
+                    // Quoted text is opaque in mask, including embedded keywords.
+                    while i < hi && i <= position {
+                        if interrupted(i) { return nil }
+                        if mask[i] == 40 {
+                            guard let last = close(i) else { return nil }
+                            if i < position && position < last {
+                                i = begin
+                                nextCheck = begin
+                                return token()
+                            }
+                            i = last + 1
+                            continue
+                        }
+                        guard wordUnit(mask[i]) else { i += 1; continue }
+                        let first = i
+                        repeat {
+                            i += 1
+                            if interrupted(i) { return nil }
+                        } while i < hi && wordUnit(mask[i])
+                        func matches(_ lowercase: StaticString) -> Bool {
+                            guard i - first == lowercase.utf8CodeUnitCount else { return false }
+                            for k in 0..<(i - first) {
+                                if (mask[first + k] | 32) != UInt16(lowercase.utf8Start[k]) { return false }
+                            }
+                            return true
+                        }
+                        if matches("into") { part = "INTO" }
+                        else if matches("when") { part = "WHEN" }
+                        else if matches("else") { part = "ELSE" }
+                        else if matches("select") || matches("insert") || matches("with") { return nil }
+                        else { continue }
+                        tokenStart = first
+                        break
+                    }
+                    if i >= hi || part == nil { return nil }
+                default: return nil
+                }
+            }
+            return nil
+        }
+        var multi = false
         var target: String?
         if command == "INSERT" {
             let modifier = token()
-            if modifier == "TOP" {
+            if let modifier, ["ALL", "FIRST", "WHEN"].contains(modifier) {
+                multi = true
+                target = multiTarget(modifier)
+            } else if modifier == "TOP" {
                 guard token() == "(", let last = close(i - 1),
                       mask[i..<last].contains(where: { !SQLLexer.isWhitespace($0) }) else { return nil }
                 i = last + 1
@@ -208,17 +296,17 @@ struct SQLColumnHighlighter {
                 if target == "INTO" { target = token() }
             } else {
                 var part = modifier
-                var modified = false
+                var requiresInto = false
                 while let word = part {
                     if word == "OR" {
                         guard let mode = token(), ["REPLACE", "IGNORE", "ABORT", "FAIL", "ROLLBACK"].contains(mode) else { return nil }
+                        requiresInto = true
                     } else if !["IGNORE", "LOW_PRIORITY", "HIGH_PRIORITY", "DELAYED"].contains(word) {
                         break
                     }
-                    modified = true
                     part = token()
                 }
-                if modified && part != "INTO" { return nil }
+                if requiresInto && part != "INTO" { return nil }
                 target = part == "INTO" ? token() : part
             }
         }
@@ -228,6 +316,15 @@ struct SQLColumnHighlighter {
             part = token()
             if part == "." { continue } // database..table
             guard identifier(part) else { return nil }
+            part = token()
+        }
+        if part == "PARTITION" || part == "SUBPARTITION" {
+            guard token() == "(" else { return nil }
+            repeat {
+                guard identifier(token()) else { return nil }
+                part = token()
+            } while part == ","
+            guard part == ")" else { return nil }
             part = token()
         }
         if part == "AS" {
@@ -289,13 +386,22 @@ struct SQLColumnHighlighter {
         guard column != nil || allowValue else { return nil }
         var hits: [NSRange] = []
         nextCheck = i
+        var constructors: Bool?
         while i < hi {
             if interrupted(i) { return nil }
             while i < hi && SQLLexer.isWhitespace(mask[i]) {
                 if interrupted(i) { return nil }
                 i += 1
             }
-            guard i < hi, mask[i] == 40, let e = close(i) else { break }
+            guard i < hi else { break }
+            let usesRow = mask[i] != 40
+            if let constructors, usesRow != constructors { break }
+            constructors = usesRow
+            if usesRow {
+                guard !multi, token() == "ROW", token() == "(" else { break }
+                i -= 1
+            }
+            guard let e = close(i) else { break }
             let row = split(i + 1, e)
             if row.count == columns.count && row.allSatisfy({ $0.length > 0 }) {
                 if let column { hits.append(row[column]) }
@@ -303,6 +409,7 @@ struct SQLColumnHighlighter {
                     return Match(column: columns[index], values: [row[index]])
                 }
             }
+            if multi { break }
             i = e + 1
             while i < hi && SQLLexer.isWhitespace(mask[i]) {
                 if interrupted(i) { return nil }

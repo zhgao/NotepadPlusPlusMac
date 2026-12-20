@@ -23,7 +23,18 @@ import AppKit
         IF @ok = 1 INSERT t (id, label) VALUES (1, '中文甲'), (2, '中文乙') ELSE INSERT TOP (1) #u (id, label)
         VALUES (3, '中文丙')
         """
-        func exercise(_ sql: String) {
+        let oracle = """
+        INSERT FIRST
+          WHEN n > 0 THEN INTO t (id, label) VALUES (1, CONCAT('中文甲','中文乙'))
+          ELSE INTO u (id, label) VALUES (2, '中文丙')
+        SELECT n FROM src
+        """
+        let mysql = """
+        INSERT IGNORE t PARTITION (p1) (id, label)
+        VALUES ROW(1, '中文甲'), ROW(2, '中文乙');
+        INSERT INTO u (id, label) VALUES ROW(3, '中文丙');
+        """
+        func exercise(_ sql: String, sharedExpression: Bool = false) {
             let text = sql as NSString
             editor.string = sql
             app.documents[0].language = .sql
@@ -74,10 +85,12 @@ import AppKit
             click(c, count: 2)
             expect([outer, c])
             click(b, count: 2)
-            expect([inner, b])
+            expect(sharedExpression ? [inner, a, b] : [inner, b])
             precondition(editor.string == sql)
         }
         exercise(nested)
         exercise(mixed)
+        exercise(oracle, sharedExpression: true)
+        exercise(mysql)
     }
 }

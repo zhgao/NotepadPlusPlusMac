@@ -14,6 +14,10 @@ import Foundation
             + String(repeating: row, count: 41000) + "END;\r\n$body$;"
         measure("PL/pgSQL", routine)
         let mixed = "IF @ok = 1 BEGIN INSERT TOP (1) #t (id, label) VALUES (1, N'🙂甲') END ELSE PRINT 'skip' "
+        let arm = "INTO t (id, label) VALUES (1, N'🙂甲')\r\n"
+        measure("INSERT ALL", "INSERT ALL\r\n" + String(repeating: arm, count: 50000) + "SELECT 1 FROM dual")
+        let partition = "INSERT IGNORE t PARTITION (p0) (id, label) VALUES ROW(1, N'🙂甲');\r\n"
+        measure("PARTITION", String(repeating: partition, count: 29000))
         measure("mixed", String(repeating: mixed, count: 21000))
         measure("GO", String(repeating: unit, count: 16000))
         measure("adjacent", String(repeating: "INSERT TOP (1) #t (id, label) VALUES (1, N'🙂甲')\r\n", count: 36000))
