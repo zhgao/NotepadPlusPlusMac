@@ -171,9 +171,93 @@ struct FoldBlock {
     }
 }
 
+struct FoldReplacementMap {
+    let spans: [BufferReplacement.Span]
+    let reverse: Bool
+
+    func shift(for block: FoldBlock) -> Int? {
+        var low = 0, high = spans.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            let start = reverse ? spans[mid].replacement : spans[mid].original
+            if start <= block.start { low = mid + 1 } else { high = mid }
+        }
+        guard low > 0 else { return nil }
+        let span = spans[low - 1]
+        let start = reverse ? span.replacement : span.original
+        guard block.hidden.upperBound <= start + span.length else { return nil }
+        return (reverse ? span.original : span.replacement) - start
+    }
+}
+
+extension SQLTextView {
+    // Put the mapping on both sides of TextKit's text undo. The first
+    // callback supplies offsets and the last restores the user's selection.
+    fileprivate func registerFoldMapping(_ spans: [BufferReplacement.Span], restore: NSRange?) {
+        undoManager?.registerUndo(withTarget: self) { view in
+            if let restore {
+                view.folding.replayingReplacement = false
+                view.folding.replacementMap = nil
+                // TextKit selects the entire replaced buffer on undo. Restore
+                // the user's selection instead of revealing every folded line.
+                if NSMaxRange(restore) <= (view.textStorage?.length ?? 0) {
+                    view.setSelectedRange(restore)
+                }
+                view.registerFoldMapping(spans, restore: nil)
+            } else {
+                view.registerFoldMapping(spans, restore: view.selectedRange())
+                view.folding.replayingReplacement = true
+                view.folding.replacementMap = FoldReplacementMap(spans: spans, reverse: view.undoManager?.isUndoing == true)
+            }
+        }
+    }
+}
+
+extension NSTextView {
+    var hasCollapsedBlocks: Bool { (self as? SQLTextView)?.folding.collapsed.isEmpty == false }
+
+    func applyBufferReplacement(_ edit: BufferReplacement.Edit) -> Bool {
+        guard isEditable, let storage = textStorage else { return false }
+        let view = self as? SQLTextView
+        var trackUndo = false
+        if let view, hasCollapsedBlocks, !edit.unchanged.isEmpty {
+            breakUndoCoalescing()
+            // TextKit records undo inside shouldChangeText. Register the
+            // first callback only once the app delegate accepts the change.
+            view.folding.onAcceptReplacement = {
+                trackUndo = true
+                view.registerFoldMapping(edit.unchanged, restore: view.selectedRange())
+            }
+            if delegate == nil { view.folding.acceptReplacement() }
+        }
+        let range = NSRange(location: 0, length: storage.length)
+        let accepted = shouldChangeText(in: range, replacementString: edit.replacement)
+        view?.folding.onAcceptReplacement = nil
+        guard accepted else { return false }
+        if hasCollapsedBlocks && !edit.unchanged.isEmpty {
+            view?.folding.replacementMap = FoldReplacementMap(spans: edit.unchanged, reverse: false)
+        }
+        storage.replaceCharacters(in: range, with: edit.replacement)
+        didChangeText()
+        if trackUndo {
+            view?.registerFoldMapping(edit.unchanged, restore: nil)
+            breakUndoCoalescing()
+        }
+        return true
+    }
+}
+
 final class FoldLayout: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate {
     var language: SyntaxLanguage = .plain
     var needsRelayout = false
+    var onAcceptReplacement: (() -> Void)?
+    func acceptReplacement() {
+        let callback = onAcceptReplacement
+        onAcceptReplacement = nil
+        callback?()
+    }
+    var replacementMap: FoldReplacementMap?
+    var replayingReplacement = false
     var onCharactersChanged: ((NSRange, Int) -> Void)?
 
     // AppKit reports the new range, including edits from undo and redo. Remap
@@ -181,6 +265,8 @@ final class FoldLayout: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate
     func textStorage(_ storage: NSTextStorage, didProcessEditing mask: NSTextStorageEditActions,
                      range edited: NSRange, changeInLength delta: Int) {
         guard mask.contains(.editedCharacters) else { return }
+        let mapping = replacementMap
+        replacementMap = nil
         onCharactersChanged?(edited, delta)
         guard !blocks.isEmpty else { return }
         guard !collapsed.isEmpty else { blocks.removeAll(); return }
@@ -188,23 +274,33 @@ final class FoldLayout: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate
         var mapped = [Int: FoldBlock]()
         var retained = Set<Int>()
         var metrics: TextMetrics?
+        let updated = mapping == nil ? nil : storage.string as NSString
         for block in blocks.values {
             let next: FoldBlock
-            if edited.location > block.hidden.upperBound {
+            if mapping == nil && edited.location > block.hidden.upperBound {
                 next = block
-            } else if oldEnd <= block.start {
-                let start = block.start + delta
+            } else {
+                let shift: Int
+                if let mapping {
+                    guard let offset = mapping.shift(for: block) else { continue }
+                    shift = offset
+                } else {
+                    guard oldEnd <= block.start else { continue }
+                    shift = delta
+                }
+                let start = block.start + shift
                 guard start >= 0 && start < storage.length else { continue }
                 if metrics == nil { metrics = TextMetrics(storage.string) }
                 guard let metrics else { continue }
                 let line = metrics.lineNumber(at: start) - 1
                 guard metrics.starts[line] == start else { continue }
-                let hidden = (block.hidden.lowerBound + delta)..<(block.hidden.upperBound + delta)
+                let hidden = (block.hidden.lowerBound + shift)..<(block.hidden.upperBound + shift)
+                if let updated, hidden.upperBound < updated.length {
+                    let unit = updated.character(at: hidden.upperBound)
+                    guard unit == 10 || unit == 13 else { continue }
+                }
                 next = FoldBlock(line: line, last: line + (block.last - block.line),
                                  level: block.level, start: start, hidden: hidden)
-            } else {
-                // The header, body or closing line changed. Wait for the new parse.
-                continue
             }
             mapped[next.line] = next
             if collapsed.contains(block.line) { retained.insert(next.line) }
@@ -272,7 +368,7 @@ extension SQLTextView {
     }
 
     func revealFold(_ range: NSRange) {
-        guard !folding.hidden.isEmpty, range.location != NSNotFound else { return }
+        guard !folding.replayingReplacement, !folding.hidden.isEmpty, range.location != NSNotFound else { return }
         let remaining = folding.collapsed.filter { line in
             guard let block = folding.blocks[line] else { return false }
             return !block.hidden.contains(range.location) && NSIntersectionRange(range, NSRange(block.hidden)).length == 0

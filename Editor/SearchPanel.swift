@@ -331,8 +331,9 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         guard let editor = editor() else { return }
         guard editor.isEditable else { message.stringValue = "当前文档无法编辑"; return }
         let term = query.stringValue, settings = options, value = replacement.stringValue
+        let trackFolds = editor.hasCollapsedBlocks
         runCurrent(editor, work: { text, token in
-            let document = BufferReplacement.Document(id: UUID(), text: text, editable: true)
+            let document = BufferReplacement.Document(id: UUID(), text: text, editable: true, trackFolds: trackFolds)
             return try BufferReplacement.prepare([document], query: term, replacement: value,
                                                  options: settings, cancellation: token).edits.first
         }, apply: { [weak self] edit in
@@ -341,12 +342,9 @@ final class SearchPanel: NSObject, NSWindowDelegate {
                 self.message.stringValue = "替换内容已改变，请重新替换"; return
             }
             guard let edit else { self.message.stringValue = "没有需要修改的匹配项"; return }
-            let range = NSRange(location: 0, length: edit.original.utf16.count)
-            guard editor.isEditable, editor.shouldChangeText(in: range, replacementString: edit.replacement) else {
+            guard editor.applyBufferReplacement(edit) else {
                 self.message.stringValue = "当前文档无法编辑"; return
             }
-            editor.textStorage?.replaceCharacters(in: range, with: edit.replacement)
-            editor.didChangeText()
             self.lastZero = nil
             self.message.stringValue = "已替换 \(edit.count) 处"
         })

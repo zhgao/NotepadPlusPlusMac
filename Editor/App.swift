@@ -772,7 +772,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     func replacementSnapshots() -> [BufferReplacement.Document] {
         documents.enumerated().map { index, document in
-            BufferReplacement.Document(id: document.id, text: editors[index].string, editable: editors[index].isEditable)
+            BufferReplacement.Document(id: document.id, text: editors[index].string, editable: editors[index].isEditable,
+                                       trackFolds: editors[index].hasCollapsedBlocks)
         }
     }
     func applyReplacementPlan(_ plan: BufferReplacement.Plan) -> BufferReplacement.ApplyResult {
@@ -786,10 +787,8 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         }
         var applied = 0
         for (editor, edit) in targets {
-            let range = NSRange(location: 0, length: (edit.original as NSString).length)
             editor.breakUndoCoalescing()
-            guard editor.shouldChangeText(in: range, replacementString: edit.replacement), let storage = editor.textStorage else { return .refused(appliedDocuments: applied) }
-            storage.replaceCharacters(in: range, with: edit.replacement); editor.didChangeText()
+            guard editor.applyBufferReplacement(edit) else { return .refused(appliedDocuments: applied) }
             editor.setSelectedRange(NSRange(location: min(editor.selectedRange().location, (edit.replacement as NSString).length), length: 0))
             editor.undoManager?.setActionName("跨文档全部替换")
             editor.breakUndoCoalescing()
@@ -1406,6 +1405,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     }
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
         if (textView as? SQLTextView)?.updatingPreview == true { return true }
+        (textView as? SQLTextView)?.folding.acceptReplacement()
         guard let i = editors.firstIndex(of: textView), let replacementString, !documents[i].bookmarks.lines.isEmpty else { return true }
         let doc = documents[i], old = doc.bookmarks.positions
         doc.bookmarks.apply(old: textView.string, range: affectedCharRange, replacement: replacementString)

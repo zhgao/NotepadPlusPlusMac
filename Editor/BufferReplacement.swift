@@ -5,12 +5,20 @@ enum BufferReplacement {
         let id: UUID
         let text: String
         let editable: Bool
+        var trackFolds = false
+    }
+    // Ordered, disjoint UTF-16 spans copied verbatim between matches.
+    struct Span {
+        let original: Int
+        let replacement: Int
+        let length: Int
     }
     struct Edit {
         let documentID: UUID
         let original: String
         let replacement: String
         let count: Int
+        let unchanged: [Span]
     }
     struct Plan {
         let documents: [Document]
@@ -33,19 +41,32 @@ enum BufferReplacement {
             let text = document.text as NSString
             var result: NSMutableString?
             var position = 0, count = 0
+            var unchanged: [Span] = []
+            var originalStart = 0, replacementStart = 0
+            func finishSpan(_ end: Int) {
+                guard document.trackFolds, end > originalStart else { return }
+                unchanged.append(Span(original: originalStart, replacement: replacementStart, length: end - originalStart))
+            }
             expression.enumerateMatches(in: document.text, options: [.reportProgress], range: NSRange(location: 0, length: text.length)) { match, _, stop in
                 if cancellation.isCancelled { stop.pointee = true; return }
                 guard let match else { return }
                 if result == nil { result = NSMutableString(capacity: min(text.length, 64_000)) }
                 result?.append(text.substring(with: NSRange(location: position, length: match.range.location - position)))
-                result?.append(expression.replacementString(for: match, in: document.text, offset: 0, template: template))
+                let value = expression.replacementString(for: match, in: document.text, offset: 0, template: template)
+                result?.append(value)
+                if document.trackFolds && !text.substring(with: match.range).utf16.elementsEqual(value.utf16) {
+                    finishSpan(match.range.location)
+                    originalStart = NSMaxRange(match.range)
+                    replacementStart = result?.length ?? 0
+                }
                 position = NSMaxRange(match.range); count += 1
             }
             if cancellation.isCancelled { throw PreparationError.cancelled }
             guard count > 0, let result else { continue }
+            finishSpan(text.length)
             result.append(text.substring(from: position))
             let changed = result as String
-            if !changed.utf8.elementsEqual(document.text.utf8) { edits.append(Edit(documentID: document.id, original: document.text, replacement: changed, count: count)) }
+            if !changed.utf8.elementsEqual(document.text.utf8) { edits.append(Edit(documentID: document.id, original: document.text, replacement: changed, count: count, unchanged: unchanged)) }
         }
         if cancellation.isCancelled { throw PreparationError.cancelled }
         return Plan(documents: documents, edits: edits, skippedReadOnly: skipped)
