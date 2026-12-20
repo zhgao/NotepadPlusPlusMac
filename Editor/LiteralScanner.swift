@@ -5,6 +5,7 @@ extension SyntaxHighlighter {
     // exactly the same UTF-16 length as the source, including surrogate pairs.
     static func maskedSource(_ text: String, language: SyntaxLanguage, tokens: inout [Token]) -> String {
         let units = Array(text.utf16), n = units.count
+        if language == .python { return maskedPython(units, tokens: &tokens) }
         if language == .sql {
             let result = SQLLexer.scan(units, emitBatch: { range in
                 tokens.append(Token(range: range, kind: .keyword))

@@ -86,6 +86,8 @@ SQL 着色与列值关联共享字符串、带引号的标识符和注释识别�
 
 Swift 正则字面量按字符串颜色显示，支持普通 `/…/`、带井号的 `#/…/#`、多重井号和多行形式。字符串插值内也能识别正则。括号跳转和折叠会忽略模式里的括号、注释符和关键字。多行正则可以单独折叠，未写结束分隔符时会继续解析后面的代码。参考 [Swift SE-0354](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0354-regex-literals.md)。裸斜杠结合表达式位置、空格和未配对右括号判断。复杂自定义运算符仍可能有歧义，编辑器不验证正则语法。
 
+Python 的 f 字符串和 t 字符串按[Windows 版的词法处理方式](https://github.com/notepad-plus-plus/notepad-plus-plus/blob/master/lexilla/lexers/LexPython.cxx#L40-L60)分别识别文本和插值。以 `f"{value:>{width}.{2}f}"` 为例，格式说明中的嵌套字段可以跳转，双写的 `{{` 和 `}}` 按普通文本处理。支持同引号嵌套、原始字符串、表达式内注释和三引号多行折叠。多行文本即使从行首开始，也不会提前结束外层函数的折叠。语法着色不检查当前 Python 版本是否支持这些写法。
+
 JavaScript 的反引号模板支持多行文本、转义、嵌套模板和标签模板。模板内的 `${…}` 表达式单独着色，花括号可以双向跳转，多行模板和内部代码可以分层折叠。扫描时会跳过引号、注释及常见正则表达式内的花括号。正则识别参考 [Windows 版 Lexilla 源码](https://github.com/notepad-plus-plus/notepad-plus-plus/blob/master/lexilla/lexers/LexCPP.cxx#L1383-L1389)。扫描器跟踪嵌套括号和花括号，能区分 `if (ok) /[}]/.test(s)` 中的正则和 `obj.return / 2 / 3` 中的除法。正则里的括号不会参与代码折叠或括号跳转。类声明后可以开始正则语句，类表达式后仍能跨行做除法。扫描器识别 `break`、`continue`、`return` 和 `debugger` 后的换行，也检查多行注释内的换行。自动分号插入只处理这些常见情况，复杂语法和未完成的语句仍可能引起误判。
 
 SQL 折叠支持嵌套的 BEGIN / END、CASE / END 或 END CASE、LOOP / END LOOP，以及 SQL Server 的 TRY 和 CATCH 块。独立的 GO 批次分隔符会清空未闭合的结构。BEGIN TRANSACTION 等显式事务开头不作为过程块。支持 IF … THEN … END IF、WHILE … DO … END WHILE、WHILE … LOOP … END LOOP 和 REPEAT … UNTIL … END REPEAT。多行条件从 IF 或 WHILE 所在行折叠。普通 IF() 和 REPEAT() 函数调用不创建控制块。T-SQL 中使用 BEGIN / END 包围的条件或循环体从 BEGIN 行折叠。

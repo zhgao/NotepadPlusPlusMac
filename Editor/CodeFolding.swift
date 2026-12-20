@@ -12,12 +12,22 @@ struct FoldBlock {
         let metrics = TextMetrics(text), starts = metrics.starts
         var units = Array(text.utf16)
         var ends = [Int: Int]()
+        var literalContinuations = IndexSet()
         func record(_ start: Int, _ end: Int) {
             if end > start { ends[start] = max(ends[start] ?? start, end) }
         }
         for token in tokens where token.kind == .comment || token.kind == .string {
             let a = token.range.location, b = NSMaxRange(token.range)
-            record(metrics.lineNumber(at: token.literalStart ?? a) - 1, metrics.lineNumber(at: b - 1) - 1)
+            let first = metrics.lineNumber(at: token.literalStart ?? a) - 1
+            let last = metrics.lineNumber(at: b - 1) - 1
+            record(first, last)
+            if language == .python && token.kind == .string {
+                // A fragment ending with a newline can leave an unmasked
+                // interpolation brace at column zero on the following line.
+                let start = metrics.lineNumber(at: a) - 1
+                let end = metrics.lineNumber(at: b) - 1
+                if end > start { literalContinuations.insert(integersIn: (start + 1)...end) }
+            }
             for i in a..<b where units[i] != 10 && units[i] != 13 { units[i] = token.kind == .comment ? 32 : 95 }
         }
         var stack: [(UInt16, Int)] = []
@@ -45,7 +55,7 @@ struct FoldBlock {
             var end = line + 1 < starts.count ? starts[line + 1] : units.count
             while end > start && [9,10,13,32].contains(units[end - 1]) { end -= 1 }
             guard end > start else { continue }
-            if language == .python && stack.isEmpty {
+            if language == .python && stack.isEmpty && !literalContinuations.contains(line) {
                 var indent = 0
                 for c in units[start..<end] {
                     if c == 32 { indent += 1 } else if c == 9 { indent += 8 - indent % 8 } else { break }
