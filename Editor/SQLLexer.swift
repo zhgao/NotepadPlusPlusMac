@@ -7,8 +7,109 @@ enum SQLLexer {
         UnicodeScalar(unit).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
     }
 
+    private struct DollarQuote {
+        let statement: Int
+        let start: Int
+        let end: Int
+        let width: Int
+        var body: Range<Int> { (start + width)..<(end - width) }
+    }
+
     static func scan(_ units: [UInt16], position: Int? = nil,
                      isCancelled: () -> Bool = { false },
+                     emitBatch: (NSRange) -> Void = { _ in },
+                     delimiter: (NSRange, Int) -> Void = { _, _ in },
+                     emit: (NSRange, Bool) -> Void = { _, _ in }) -> (mask: [UInt16], lo: Int, hi: Int)? {
+        var quotes = [DollarQuote]()
+        guard var result = scanRaw(units, position: position, isCancelled: isCancelled,
+            dollar: { quote in
+                if let position, !quote.body.contains(position) { return }
+                quotes.append(quote)
+            }, emitBatch: emitBatch, emit: emit) else { return nil }
+        // Resolve LANGUAGE after masking the whole statement. A string in a
+        // default argument, comment or ordinary VALUES row cannot opt into SQL.
+        var statement = -1, bodyStart: Int?
+        for quote in quotes {
+            if isCancelled() { return nil }
+            if quote.statement != statement {
+                statement = quote.statement
+                bodyStart = routineBody(in: result.mask, source: units, from: statement, through: result.hi, isCancelled: isCancelled)
+            }
+            guard bodyStart == quote.start else {
+                emit(NSRange(location: quote.start, length: quote.end - quote.start), false)
+                continue
+            }
+            let base = quote.body.lowerBound
+            let local = position.map { $0 - base }
+            delimiter(NSRange(location: quote.start, length: quote.width), quote.start)
+            guard let inner = scanRaw(Array(units[quote.body]), position: local, isCancelled: isCancelled,
+                dollar: nil, emit: { range, comment in
+                    emit(NSRange(location: range.location + base, length: range.length), comment)
+                }) else { return nil }
+            result.mask.replaceSubrange(quote.body, with: inner.mask)
+            delimiter(NSRange(location: quote.body.upperBound, length: quote.width), quote.start)
+            if position != nil { return (result.mask, base + inner.lo, base + inner.hi) }
+        }
+        return isCancelled() ? nil : result
+    }
+
+    private static func routineBody(in mask: [UInt16], source: [UInt16], from start: Int, through end: Int,
+                                    isCancelled: () -> Bool) -> Int? {
+        var i = start, depth = 0
+        func skip() {
+            while i < end && isWhitespace(mask[i]) { i += 1 }
+        }
+        func word() -> String {
+            skip()
+            let a = i
+            while i < end {
+                let c = mask[i]
+                guard (97...122).contains(c | 32) || (48...57).contains(c) || c == 95 || c == 36 else { break }
+                i += 1
+            }
+            return i - a > 16 ? "?" : String(decoding: mask[a..<i], as: UTF16.self).uppercased()
+        }
+        let command = word()
+        if command == "CREATE" {
+            var kind = word()
+            if kind == "OR" {
+                guard word() == "REPLACE" else { return nil }
+                kind = word()
+            }
+            guard kind == "FUNCTION" || kind == "PROCEDURE" else { return nil }
+        } else if command != "DO" { return nil }
+        var language: String?, body: Int?
+        while i < end {
+            if i % 4096 == 0 && isCancelled() { return nil }
+            let c = mask[i]
+            if c == 59 { break }
+            if c == 40 { depth += 1 }
+            if c == 41 { depth = max(0, depth - 1) }
+            if depth != 0 || isWhitespace(c) { i += 1; continue }
+            if let body, let language { return ["SQL", "PLPGSQL"].contains(language) ? body : nil }
+            if command == "DO" && c == 1 && body == nil { body = i }
+            if c == 1 { i += 1; continue }
+            let token = word()
+            if token == "LANGUAGE" {
+                skip()
+                if i < end && (source[i] == 34 || source[i] == 39) {
+                    let a = i
+                    i += 1
+                    while i < end && mask[i] == 1 && i - a <= 10 { i += 1 }
+                    guard i > a + 1, source[i - 1] == source[a] else { return nil }
+                    language = String(decoding: source[(a + 1)..<(i - 1)], as: UTF16.self).uppercased()
+                } else { language = word() }
+            } else if token == "AS" && command == "CREATE" {
+                skip()
+                if i < end && mask[i] == 1 { body = i }
+            } else if token.isEmpty { i += 1 }
+        }
+        guard language == "PLPGSQL" || language == "SQL" || (language == nil && command == "DO") else { return nil }
+        return body
+    }
+
+    private static func scanRaw(_ units: [UInt16], position: Int?,
+                     isCancelled: () -> Bool, dollar: ((DollarQuote) -> Void)?,
                      emitBatch: (NSRange) -> Void = { _ in },
                      emit: (NSRange, Bool) -> Void = { _, _ in }) -> (mask: [UInt16], lo: Int, hi: Int)? {
         let n = units.count
@@ -22,9 +123,10 @@ enum SQLLexer {
         }
         // Delay recognition until the whole line is masked. A GO command can
         // have a positive repeat count and comments, but no SQL on that line.
+        var statement = 0
         var candidate: Int?
         func finishLine(_ end: Int) {
-            guard let start = candidate else { return }
+            guard dollar != nil, let start = candidate else { return }
             candidate = nil
             var before = start
             while before > 0 && units[before - 1] != 10 && units[before - 1] != 13 {
@@ -44,6 +146,7 @@ enum SQLLexer {
                 while p < end && isWhitespace(mask[p]) { p += 1 }
                 guard p == end else { return }
             }
+            statement = end
             emitBatch(NSRange(location: start, length: 2))
             if let position {
                 if position < end { hi = start }
@@ -51,8 +154,8 @@ enum SQLLexer {
             }
         }
         // Keep quoted spans opaque but nonblank so trimming comments preserves quoted tokens.
-        func blank(_ a: Int, _ b: Int, comment: Bool = false) {
-            emit(NSRange(location: a, length: b - a), comment)
+        func blank(_ a: Int, _ b: Int, comment: Bool = false, deferred: Bool = false) {
+            if !deferred { emit(NSRange(location: a, length: b - a), comment) }
             for p in a..<b {
                 if candidate != nil && (units[p] == 10 || units[p] == 13) { finishLine(p) }
                 mask[p] = comment ? 32 : 1
@@ -104,6 +207,7 @@ enum SQLLexer {
             } else if (c == 71 || c == 103) && (next == 79 || next == 111) {
                 candidate = i
             } else if c == 59 {
+                statement = i + 1
                 candidate = nil
             }
             if c == 59, let position {
@@ -160,7 +264,9 @@ enum SQLLexer {
                         if units[i] == delimiter[matched] { matched += 1 }; i += 1
                         if matched == delimiter.count { break }
                     }
-                    blank(start, i)
+                    let deferred = matched == delimiter.count && dollar != nil
+                    if deferred { dollar?(DollarQuote(statement: statement, start: start, end: i, width: delimiter.count)) }
+                    blank(start, i, deferred: deferred)
                 } else { i += 1 }
             } else if c == 39 || c == 34 || c == 96 || c == 91 {
                 let start = i, end: UInt16 = c == 91 ? 93 : c; i += 1

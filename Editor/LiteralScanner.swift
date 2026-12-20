@@ -9,6 +9,8 @@ extension SyntaxHighlighter {
         if language == .sql {
             let result = SQLLexer.scan(units, emitBatch: { range in
                 tokens.append(Token(range: range, kind: .keyword))
+            }, delimiter: { range, origin in
+                tokens.append(Token(range: range, kind: .string, literalStart: origin))
             }, emit: { range, comment in
                 tokens.append(Token(range: range, kind: comment ? .comment : .string))
             })

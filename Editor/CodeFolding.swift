@@ -13,6 +13,7 @@ struct FoldBlock {
         var units = Array(text.utf16)
         var ends = [Int: Int]()
         var literalContinuations = IndexSet()
+        var routineEdges = Set<Int>()
         func record(_ start: Int, _ end: Int) {
             if end > start { ends[start] = max(ends[start] ?? start, end) }
         }
@@ -21,6 +22,12 @@ struct FoldBlock {
             let first = metrics.lineNumber(at: token.literalStart ?? a) - 1
             let last = metrics.lineNumber(at: b - 1) - 1
             record(first, last)
+            if language == .sql && token.literalStart != nil {
+                routineEdges.insert(a)
+                for i in a..<b { units[i] = 32 }
+                units[a] = 36
+                continue
+            }
             if language == .python && token.kind == .string {
                 // A fragment ending with a newline can leave an unmasked
                 // interpolation brace at column zero on the following line.
@@ -71,6 +78,10 @@ struct FoldBlock {
             while i < end {
                 let c = units[i]
                 switch c {
+                case 36 where routineEdges.contains(i):
+                    sqlBlocks.removeAll()
+                    condition = nil
+                    stack.removeAll()
                 case 59 where language == .sql: condition = nil
                 case 123: stack.append((125, line))
                 case 91: stack.append((93, line))
@@ -90,13 +101,13 @@ struct FoldBlock {
                         guard a != suffix, a == 0 || ![35,36,64].contains(units[a-1]) else { continue }
                         let word = String(decoding: units[a..<i], as: UTF16.self).uppercased()
                         switch word {
-                        case "IF", "WHILE":
+                        case "IF", "WHILE", "FOR", "FOREACH":
                             if stack.isEmpty && condition == nil {
                                 condition = (word, line, sqlBlocks.count)
                             }
                         case "THEN", "DO", "LOOP":
                             if let header = condition, stack.isEmpty, header.depth == sqlBlocks.count,
-                               header.kind == "IF" ? word == "THEN" : word != "THEN" {
+                               header.kind == "IF" ? word == "THEN" : word == "LOOP" || (word == "DO" && header.kind != "FOREACH") {
                                 sqlBlocks.append((word == "LOOP" ? "LOOP" : header.kind, header.line))
                                 condition = nil
                             } else if word == "LOOP" {
@@ -121,6 +132,7 @@ struct FoldBlock {
                             // END IF must never close an enclosing BEGIN.
                             let next = nextWord(i)
                             let qualified = ["CASE", "IF", "LOOP", "WHILE", "REPEAT", "TRY", "CATCH"].contains(next.word)
+                                || (next.word == "FOR" && sqlBlocks.last?.kind == "FOR")
                             if qualified { suffix = next.start }
                             guard let top = sqlBlocks.last,
                                   qualified ? top.kind == next.word : ["BEGIN", "CASE"].contains(top.kind)

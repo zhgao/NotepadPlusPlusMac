@@ -90,6 +90,25 @@ import AppKit
         app.highlightSQL(editor, allowValue: true)
         waitFor { marked(inner) }
         precondition(marked(a) && !marked(b) && !marked(c) && !marked(final))
+        let procedure = """
+        CREATE PROCEDURE save_log() LANGUAGE plpgsql AS $proc$
+        BEGIN
+          INSERT INTO log (id, body) VALUES (1, $$甲;乙$$), (2, '🙂');
+        END;
+        $proc$;
+        INSERT INTO log (id, body) VALUES (3, '外');
+        """ as NSString
+        editor.string = procedure as String
+        app.textDidChange(Notification(name: NSText.didChangeNotification, object: editor))
+        let body = procedure.range(of: "body"), outside = procedure.range(of: "外")
+        let literal = procedure.range(of: "甲"), emoji = procedure.range(of: "🙂")
+        move(body)
+        waitFor { marked(literal) && marked(emoji) }
+        precondition(marked(body) && !marked(outside))
+        editor.setSelectedRange(NSRange(location: literal.location, length: 0))
+        app.highlightSQL(editor, allowValue: true)
+        waitFor { marked(body) && !marked(emoji) }
+        precondition(marked(literal) && !marked(outside))
         print("SQL cancellation, large statements, rapid selection and batch invalidation passed")
     }
 }

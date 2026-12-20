@@ -90,7 +90,7 @@ Python 的 f 字符串和 t 字符串按[Windows 版的词法处理方式](https
 
 JavaScript 的反引号模板支持多行文本、转义、嵌套模板和标签模板。模板内的 `${…}` 表达式单独着色，花括号可以双向跳转，多行模板和内部代码可以分层折叠。扫描时会跳过引号、注释及常见正则表达式内的花括号。正则识别参考 [Windows 版 Lexilla 源码](https://github.com/notepad-plus-plus/notepad-plus-plus/blob/master/lexilla/lexers/LexCPP.cxx#L1383-L1389)。扫描器跟踪嵌套括号和花括号，能区分 `if (ok) /[}]/.test(s)` 中的正则和 `obj.return / 2 / 3` 中的除法。正则里的括号不会参与代码折叠或括号跳转。类声明后可以开始正则语句，类表达式后仍能跨行做除法。扫描器识别 `break`、`continue`、`return` 和 `debugger` 后的换行，也检查多行注释内的换行。自动分号插入只处理这些常见情况，复杂语法和未完成的语句仍可能引起误判。
 
-SQL 折叠支持嵌套的 BEGIN / END、CASE / END 或 END CASE、LOOP / END LOOP，以及 SQL Server 的 TRY 和 CATCH 块。独立的 GO 批次分隔符会清空未闭合的结构。BEGIN TRANSACTION 等显式事务开头不作为过程块。支持 IF … THEN … END IF、WHILE … DO … END WHILE、WHILE … LOOP … END LOOP 和 REPEAT … UNTIL … END REPEAT。多行条件从 IF 或 WHILE 所在行折叠。普通 IF() 和 REPEAT() 函数调用不创建控制块。T-SQL 中使用 BEGIN / END 包围的条件或循环体从 BEGIN 行折叠。
+SQL 折叠参考 [Windows 版 SQL 折叠规则](https://github.com/notepad-plus-plus/notepad-plus-plus/blob/master/lexilla/lexers/LexSQL.cxx#L790-L838)，支持嵌套的 BEGIN / END、CASE / END 或 END CASE、LOOP / END LOOP，以及 SQL Server 的 TRY 和 CATCH 块。独立的 GO 批次分隔符会清空未闭合的结构。BEGIN TRANSACTION 等显式事务开头不作为过程块。支持 IF … THEN … END IF、WHILE … DO … END WHILE、WHILE … LOOP … END LOOP 和 REPEAT … UNTIL … END REPEAT。多行条件从 IF 或 WHILE 所在行折叠。FOR 和 FOREACH 循环可从循环头折叠至 END LOOP，FOR … DO 也可折叠至 END FOR。普通 IF() 和 REPEAT() 函数调用不创建控制块。T-SQL 中使用 BEGIN / END 包围的条件或循环体从 BEGIN 行折叠。
 
 代码折叠命令对照 [Windows 版菜单定义](https://github.com/notepad-plus-plus/notepad-plus-plus/blob/master/PowerEditor/src/menuCmdID.h)。在行号右侧点击 ⊟ 或 ⊞，也可从“视图”菜单操作。⌥⌘[ 和 ⌥⌘] 分别折叠和展开当前块，加 Shift 操作全部。⌥⌘1 至 ⌥⌘8 折叠指定层级，加 Shift 展开该层。展开外层保留内层折叠状态，定位到隐藏文字时自动展开相关层级。
 
@@ -153,6 +153,18 @@ OUTPUT INSERTED.id INTO @log (auditID)
 VALUES (1, N'甲'), (2, N'乙');
 ```
 
+PostgreSQL 的 `CREATE FUNCTION`、`CREATE PROCEDURE`（含 `OR REPLACE`）和 `DO` 可在配对的美元引号内识别 SQL。函数和过程需声明 `LANGUAGE sql` 或 `LANGUAGE plpgsql`，语言声明可以放在正文前后。`DO` 省略语言时按 PL/pgSQL 处理。支持一层过程正文，内部美元引号仍按字符串处理。编辑器只解析文本，不连接数据库。
+
+例如在下面的过程中选中 `content` 可关联两行值，点击“中文”可反查列名。字符串里的分号和逗号不分隔语句或列。
+
+```sql
+CREATE PROCEDURE save_log() LANGUAGE plpgsql AS $body$
+BEGIN
+  INSERT INTO logs (id, content) VALUES (1, $$中文;逗号,$$), (2, '第二行');
+END;
+$body$;
+```
+
 SQL 着色和列值关联共同识别 [GO 批次分隔符](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/sql-server-utilities-statements-go?view=sql-server-ver17)。`GO` 不区分大小写，需单独占行，可以带正整数次数和注释。字符串、注释和带括号的标识符中的 `GO` 不分隔批次。编辑器只识别文本边界，不执行批次。遇到 [WITH 公用表表达式](https://learn.microsoft.com/en-us/sql/t-sql/queries/with-common-table-expression-transact-sql?view=sql-server-ver17) 时，会跳过一个或多个定义和嵌套括号，定位外层 `INSERT`。下面第二批次的 `label` 只关联 `N'新'`。
 
 ```sql
@@ -177,7 +189,9 @@ INSERT INTO audit (id, label) VALUES (2, '乙');
 IF @ready = 1 INSERT INTO t (id, label) VALUES (0, N'旧') ELSE INSERT TOP (2) #t (id, label) OUTPUT INSERTED.id INTO @log (audit) VALUES (1, N'甲'), (2, N'乙')
 ```
 
-`Tests/SQLBatchBenchmark.swift` 的混合命令样本包含 2.1 万组同一行的 IF、BEGIN、INSERT TOP 和 ELSE PRINT。优化构建首尾各运行五次，正向解析中位耗时约 17.4 和 28.7 毫秒，反查也逐次核对所属列。计时不含界面绘制。
+`Tests/SQLBatchBenchmark.swift` 的 PL/pgSQL 样本在一个过程中包含 41,000 条 INSERT，共 1,927,069 个 UTF-16 单元。本机优化构建首尾各运行五次，按列查值的中位耗时为 16.95 和 20.40 毫秒，每次也核对了反向定位。计时不含界面绘制。
+
+混合命令样本包含 2.1 万组同一行的 IF、BEGIN、INSERT TOP 和 ELSE PRINT。优化构建首尾各运行五次，正向解析中位耗时约 17.4 和 28.7 毫秒，反查也逐次核对所属列。计时不含界面绘制。
 
 窗口性能可用 `Tests/SQLHighlightBenchmark.swift` 复测。以优化模式编译该文件和除 main.swift 外的 Editor 源码，用 `/usr/bin/time -l` 运行，统计 3.6 万条连续插入的首尾列到值、值到列各五次。计时包含选区设置、16 毫秒等待、解析、高亮和 AppKit 同步绘制，不含文件加载、滚动和屏幕物理刷新。峰值常驻内存为整个进程的占用。
 
