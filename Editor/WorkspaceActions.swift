@@ -11,6 +11,9 @@ extension App {
         split.addSplitViewItem(item); split.addSplitViewItem(content)
         workspaceSplit = split; workspaceSidebar = sidebar; workspaceSidebarItem = item
         installDocumentList(in: split)
+        sidebar.onFileCommand = { [weak self] selection, name in
+            _ = try self?.applyWorkspaceCommand(selection, name: name)
+        }
         sidebar.onAdd = { [weak self] in self?.openWorkspaceFolder(nil) }
         sidebar.onHide = { [weak self] in self?.setWorkspaceVisible(false) }
         sidebar.onOpen = { [weak self] urls in self?.openDroppedURLs(urls) }

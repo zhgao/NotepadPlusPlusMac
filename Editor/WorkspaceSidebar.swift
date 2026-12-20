@@ -23,6 +23,7 @@ final class WorkspaceOutlineView: NSOutlineView {
     override func rightMouseDown(with event: NSEvent) {
         let row = row(at: convert(event.locationInWindow, from: nil))
         if row >= 0 { selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
+        else { deselectAll(nil) }
         super.rightMouseDown(with: event)
     }
 }
@@ -67,6 +68,7 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
     private let monitoring: Bool
     private lazy var watcher = WorkspaceDirectoryMonitor { [weak self] in DispatchQueue.main.async { [weak self] in self?.refresh(nil) } }
     var onOpen: ([URL]) -> Void = { _ in }
+    var onFileCommand: ((WorkspaceSelection, String) throws -> Void)?
     var onAdd: () -> Void = {}
     var onHide: () -> Void = {}
     var onRootsChanged: ([URL]) -> Void = { _ in }
@@ -363,15 +365,58 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
         cell.imageView?.image = node.kind.map { NSImage(systemSymbolName: $0 == .folder ? "folder" : ($0 == .symbolicLink ? "link" : "doc"), accessibilityDescription: nil) } ?? nil
         return cell
     }
+    func didChangeWorkspace(_ selection: WorkspaceSelection, target: URL?) {
+        stopExpansion()
+        pendingLocate = nil
+        if selection.folder && !selection.command.creates {
+            let old = selection.source.path
+            for root in Array(expanded.keys) {
+                expanded[root] = Set((expanded[root] ?? []).compactMap { path in
+                    guard path == old || path.hasPrefix(old + "/") else { return path }
+                    return target.map { $0.path + String(path.dropFirst(old.count)) }
+                })
+            }
+            saveExpansion()
+        }
+        let parent = selection.command.creates ? selection.node : selection.node.parent
+        if let parent {
+            outline.expandItem(parent)
+            load(parent, force: true)
+        }
+        if let target { locate(target) }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let node = outline.item(atRow: outline.selectedRow) as? WorkspaceNode
+        if item.action == #selector(performWorkspaceCommand(_:)) {
+            guard active, onFileCommand != nil, let node, item.representedObject as? WorkspaceNode === node,
+                  let command = WorkspaceCommand(rawValue: item.title) else { return false }
+            return command.accepts(node)
+        }
         if item.action == #selector(removeRoot(_:)) { return node?.url != nil && node?.parent == nil }
         if item.action == #selector(activateSelection(_:)) { return node?.url != nil }
         return active
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        for (title, action) in [("打开或展开", #selector(activateSelection(_:))), (expandButton.title, #selector(toggleExpandAll(_:))), ("收起全部", #selector(collapseAll(_:))), ("刷新工作区", #selector(refresh(_:))), ("从工作区移除根目录", #selector(removeRoot(_:)))] { let item = menu.addItem(withTitle: title, action: action, keyEquivalent: ""); item.target = self; item.isEnabled = action != #selector(removeRoot(_:)) || (outline.item(atRow: outline.selectedRow) as? WorkspaceNode)?.parent == nil }
+        let selected = outline.item(atRow: outline.selectedRow) as? WorkspaceNode
+        func add(_ title: String, _ action: Selector) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = selected
+            item.isEnabled = validateMenuItem(item)
+        }
+        add("打开或展开", #selector(activateSelection(_:)))
+        if let selected, onFileCommand != nil {
+            for command in WorkspaceCommand.allCases where command.accepts(selected) {
+                add(command.rawValue, #selector(performWorkspaceCommand(_:)))
+            }
+        }
+        menu.addItem(.separator())
+        add(expandButton.title, #selector(toggleExpandAll(_:)))
+        add("收起全部", #selector(collapseAll(_:)))
+        add("刷新工作区", #selector(refresh(_:)))
+        add("从工作区移除根目录", #selector(removeRoot(_:)))
     }
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation { DocumentTabView.fileOperation(info) }
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool { guard DocumentTabView.fileOperation(info) == .copy else { return false }; let urls = DocumentTabView.droppedFileURLs(from: info.draggingPasteboard); guard !urls.isEmpty else { return false }; onOpen(urls); return true }
