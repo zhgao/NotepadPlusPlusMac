@@ -32,7 +32,24 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
     let hidden = NSButton(checkboxWithTitle: "显示隐藏文件", target: nil, action: nil)
     private let remove = NSButton(title: "移除", target: nil, action: nil)
     private(set) var roots: [WorkspaceNode] = []
-    private var expanded: Set<UUID> = []
+    // Keep each root independent even when one root contains another.
+    private var expanded: [String: Set<String>] = [:]
+    var onExpansionChanged: ([String: [String]]) -> Void = { _ in }
+    var onLayout: () -> Void = {}
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        if active && view.window != nil { onLayout() }
+    }
+    private func saveExpansion() { onExpansionChanged(expanded.mapValues { $0.sorted() }) }
+    private func rootPath(_ node: WorkspaceNode) -> String? {
+        var root = node
+        while let parent = root.parent { root = parent }
+        return root.url?.path
+    }
+    private func wantsExpansion(_ node: WorkspaceNode) -> Bool {
+        guard node.kind == .folder, let path = node.url?.path, let root = rootPath(node) else { return false }
+        return expanded[root]?.contains(path) == true
+    }
     private var pendingLocate: URL?
     private(set) var active = false
     private let monitoring: Bool
@@ -73,19 +90,23 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
         message.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -16).isActive = true
         view = backdrop
     }
-    func setRoots(_ urls: [URL]) {
+    func setRoots(_ urls: [URL], expansion: [String: [String]] = [:]) {
         for node in allNodes { node.cancel() }
         roots = WorkspaceDirectory.roots(urls).map { WorkspaceNode(url: $0, name: $0.lastPathComponent.isEmpty ? "/" : $0.lastPathComponent, kind: .folder) }
-        expanded = Set(roots.map(\.id)); pendingLocate = nil; outline.reloadData(); if active { restoreExpansion() }; updateWatching()
+        expanded = [:]
+        for path in roots.compactMap({ $0.url?.path }) {
+            expanded[path] = Set(expansion[path] ?? [path])
+        }
+        pendingLocate = nil; outline.reloadData(); if active { restoreExpansion() }; updateWatching()
     }
     func addFolders(_ urls: [URL]) {
         let existing = Set(roots.compactMap(\.url))
         var added: [WorkspaceNode] = []
         for url in WorkspaceDirectory.roots(urls) where !existing.contains(url) {
             let node = WorkspaceNode(url: url, name: url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent, kind: .folder)
-            roots.append(node); added.append(node); expanded.insert(node.id)
+            roots.append(node); added.append(node); expanded[url.path] = [url.path]
         }
-        outline.reloadData(); onRootsChanged(roots.compactMap(\.url))
+        outline.reloadData(); onRootsChanged(roots.compactMap(\.url)); saveExpansion()
         if active { restoreExpansion(); for root in added { load(root) } }
         updateWatching()
     }
@@ -142,25 +163,26 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
         }
     }
     private func restoreExpansion() {
-        for node in allNodes where node.kind == .folder && expanded.contains(node.id) { outline.expandItem(node) }
+        for node in allNodes where wantsExpansion(node) && outline.row(forItem: node) >= 0 && !outline.isItemExpanded(node) { outline.expandItem(node) }
     }
     @objc func refresh(_ sender: Any?) {
         guard active else { return }
-        let targets = allNodes.filter { node in node.parent == nil || expanded.contains(node.id) }
+        let targets = allNodes.filter { node in node.parent == nil || (wantsExpansion(node) && outline.row(forItem: node) >= 0) }
         for node in targets where node.kind == .folder { load(node, force: true) }
     }
     @objc private func add(_ sender: Any?) { onAdd() }
     @objc private func hide(_ sender: Any?) { onHide() }
     @objc func changeHidden(_ sender: Any?) { onHiddenChanged(hidden.state == .on); refresh(nil) }
-    @objc func collapseAll(_ sender: Any?) { expanded = []; pendingLocate = nil; outline.collapseItem(nil, collapseChildren: true); updateWatching() }
+    @objc func collapseAll(_ sender: Any?) { expanded = expanded.mapValues { _ in [] }; saveExpansion(); pendingLocate = nil; outline.collapseItem(nil, collapseChildren: true); updateWatching() }
     private func cancelTree(_ node: WorkspaceNode) {
         var pending = [node]
-        while let child = pending.popLast() { child.cancel(); expanded.remove(child.id); pending += child.children ?? [] }
+        while let child = pending.popLast() { child.cancel(); pending += child.children ?? [] }
     }
     @objc func removeRoot(_ sender: Any?) {
         guard let node = outline.item(atRow: outline.selectedRow) as? WorkspaceNode, node.parent == nil, roots.contains(where: { $0 === node }) else { return }
         cancelTree(node)
-        roots.removeAll { $0 === node }; pendingLocate = nil; outline.reloadData(); onRootsChanged(roots.compactMap(\.url)); updateWatching()
+        if let path = node.url?.path { expanded.removeValue(forKey: path) }
+        roots.removeAll { $0 === node }; pendingLocate = nil; outline.reloadData(); onRootsChanged(roots.compactMap(\.url)); saveExpansion(); updateWatching()
         message.stringValue = "已从工作区移除，磁盘文件未更改"
     }
     @objc func activateSelection(_ sender: Any?) {
@@ -193,8 +215,19 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { (item as? WorkspaceNode)?.items[index] ?? roots[index] }
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { (item as? WorkspaceNode)?.kind == .folder }
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool { (item as? WorkspaceNode)?.url != nil }
-    func outlineViewItemDidExpand(_ notification: Notification) { if let node = notification.userInfo?["NSObject"] as? WorkspaceNode, node.url != nil { expanded.insert(node.id); load(node) }; updateWatching() }
-    func outlineViewItemDidCollapse(_ notification: Notification) { if let node = notification.userInfo?["NSObject"] as? WorkspaceNode, node.url != nil { expanded.remove(node.id) }; updateWatching() }
+    func outlineViewItemDidExpand(_ notification: Notification) {
+        guard let node = notification.userInfo?["NSObject"] as? WorkspaceNode,
+              let path = node.url?.path, let root = rootPath(node) else { return }
+        if expanded[root]?.insert(path).inserted == true { saveExpansion() }
+        load(node)
+        updateWatching()
+    }
+    func outlineViewItemDidCollapse(_ notification: Notification) {
+        guard let node = notification.userInfo?["NSObject"] as? WorkspaceNode,
+              let path = node.url?.path, let root = rootPath(node) else { return }
+        if expanded[root]?.remove(path) != nil { saveExpansion() }
+        updateWatching()
+    }
     func outlineViewSelectionDidChange(_ notification: Notification) { let node = outline.item(atRow: outline.selectedRow) as? WorkspaceNode; remove.isEnabled = node?.url != nil && node?.parent == nil }
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? WorkspaceNode else { return nil }
