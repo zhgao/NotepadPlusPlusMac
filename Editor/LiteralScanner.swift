@@ -73,7 +73,7 @@ extension SyntaxHighlighter {
                     i += 1
                     emit(start, .string, literalStart: origin)
                     i += 1
-                    slash.position = .expression
+                    slash.beginInterpolation()
                     return
                 }
                 if units[i] == 92 {
@@ -110,6 +110,7 @@ extension SyntaxHighlighter {
                     interpolations[top].depth -= 1
                     if interpolations[top].depth == 0 {
                         let outer = interpolations.removeLast()
+                        if js { slash.endInterpolation() }
                         i += 1
                         scanString(i, quote: js ? 96 : 34, hashes: outer.hashes, size: outer.size, origin: outer.origin)
                         continue
@@ -129,7 +130,10 @@ extension SyntaxHighlighter {
                 while i < n && depth > 0 {
                     if language == .swift && at(i) == 47 && at(i + 1) == 42 { depth += 1; i += 2 }
                     else if at(i) == 42 && at(i + 1) == 47 { depth -= 1; i += 2 }
-                    else { i += 1 }
+                    else {
+                        if js && lineBreak(units[i]) { slash.newline() }
+                        i += 1
+                    }
                 }
                 emit(start, .comment)
                 continue
@@ -148,7 +152,11 @@ extension SyntaxHighlighter {
                     continue
                 }
                 // Whitespace and comments do not consume a pending control header.
-                if JavaScriptSlashContext.isSpace(c) { i += 1; continue }
+                if JavaScriptSlashContext.isSpace(c) {
+                    if lineBreak(c) { slash.newline() }
+                    i += 1
+                    continue
+                }
                 if JavaScriptSlashContext.isIdentifierUnit(c) {
                     repeat { i += 1 } while JavaScriptSlashContext.isIdentifierUnit(at(i))
                     slash.word(String(decoding: units[start..<i], as: UTF16.self))
@@ -211,12 +219,48 @@ extension SyntaxHighlighter {
 private struct JavaScriptSlashContext {
     enum Position {
         case statement, expression, value, member, control, forHeader, arrow
+        case classDeclaration, classExpression, afterCall, lineAfterValue
+        case jump, endStatement, returnKeyword
         case functionDeclaration, functionExpression, declarationBody, expressionBody, asyncDeclaration
     }
     var position = Position.statement
     private var parentheses = [Position]()
     private var braces = [Position]()
-    var canStartRegex: Bool { position != .value && position != .member && position != .asyncDeclaration }
+    private var squares = 0
+    private var templateDepth = 0
+    private var depth: Int { parentheses.count + braces.count + squares + templateDepth }
+    // Only a brace back at the heritage expression's original depth opens
+    // the class body. Mixins can take objects, callbacks or other classes.
+    private var heritage = [(depth: Int, after: Position)]()
+
+    var canStartRegex: Bool {
+        switch position {
+        case .value, .member, .asyncDeclaration, .afterCall, .lineAfterValue, .jump, .endStatement: return false
+        default: return true
+        }
+    }
+
+    mutating func beginInterpolation() {
+        templateDepth += 1
+        position = .expression
+    }
+    mutating func endInterpolation() {
+        templateDepth -= 1
+        discardNestedHeaders()
+    }
+    private mutating func discardNestedHeaders() {
+        while let last = heritage.last, last.depth > depth { heritage.removeLast() }
+    }
+
+    mutating func newline() {
+        switch position {
+        case .jump, .endStatement, .returnKeyword: position = .statement
+        // A slash can continue a division across a newline. A declaration
+        // keyword here, however, starts a new statement.
+        case .value, .afterCall, .asyncDeclaration: position = .lineAfterValue
+        default: break
+        }
+    }
 
     static func isSpace(_ c: UInt16) -> Bool {
         switch c {
@@ -233,6 +277,15 @@ private struct JavaScriptSlashContext {
     mutating func word(_ word: String) {
         if position == .member { position = .value; return }
         if position == .functionDeclaration || position == .functionExpression { return }
+        if position == .jump { position = .endStatement; return }
+        if position == .classDeclaration || position == .classExpression {
+            if word == "extends" {
+                heritage.append((depth, position == .classDeclaration ? .statement : .value))
+                position = .expression
+            }
+            return
+        }
+        if position == .lineAfterValue { position = word == "of" ? .value : .statement }
         if position == .forHeader && word == "await" { return }
         switch word {
         case "if", "while", "switch", "catch", "with": position = .control
@@ -240,10 +293,14 @@ private struct JavaScriptSlashContext {
         case "export" where position == .statement, "default" where position == .statement:
             position = .statement
         case "async" where position == .statement: position = .asyncDeclaration
+        case "class": position = position == .statement ? .classDeclaration : .classExpression
+        case "break", "continue": position = .jump
+        case "debugger": position = .endStatement
+        case "return": position = .returnKeyword
         case "function":
             position = position == .statement || position == .asyncDeclaration ? .functionDeclaration : .functionExpression
         case "else", "do", "try", "finally": position = .statement
-        case "return", "throw", "case", "yield", "await", "typeof", "void",
+        case "throw", "case", "yield", "await", "typeof", "void",
              "delete", "in", "instanceof", "new": position = .expression
         case "of" where parentheses.last == .forHeader && position == .value: position = .expression
         default: position = .value
@@ -263,15 +320,36 @@ private struct JavaScriptSlashContext {
             case .control, .forHeader: position = .statement
             case .functionDeclaration: position = .declarationBody
             case .functionExpression: position = .expressionBody
-            default: position = .value
+            default: position = .afterCall
             }
+            discardNestedHeaders()
         case 123: // { ... } can close a statement block or produce a value.
+            if position == .classDeclaration || position == .classExpression {
+                braces.append(position == .classDeclaration ? .statement : .value)
+                position = .statement
+                return
+            }
+            if heritage.last?.depth == depth {
+                braces.append(heritage.removeLast().after)
+                position = .statement
+                return
+            }
             let block = position == .statement || position == .declarationBody || position == .control
             braces.append(block ? .statement : .value)
-            position = block || position == .arrow || position == .expressionBody ? .statement : .expression
-        case 125: position = braces.popLast() ?? .value
-        case 59: position = .statement
-        case 93: position = .value
+            position = block || position == .arrow || position == .expressionBody || position == .afterCall ? .statement : .expression
+        case 125:
+            position = braces.popLast() ?? .value
+            discardNestedHeaders()
+        case 59:
+            while heritage.last?.depth == depth { heritage.removeLast() }
+            position = .statement
+        case 91:
+            squares += 1
+            position = .expression
+        case 93:
+            squares = max(0, squares - 1)
+            discardNestedHeaders()
+            position = .value
         case 46: position = .member
         case 42 where position == .functionDeclaration || position == .functionExpression: break
         default: position = .expression
