@@ -30,6 +30,18 @@ final class WorkspaceOutlineView: NSOutlineView {
 final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate, NSMenuItemValidation {
     let outline = WorkspaceOutlineView(), message = NSTextField(wrappingLabelWithString: "添加文件夹以浏览文件")
     let hidden = NSButton(checkboxWithTitle: "显示隐藏文件", target: nil, action: nil)
+    let expandButton = NSButton(title: "展开全部", target: nil, action: nil)
+    private final class Expansion {
+        var queue: [WorkspaceNode]
+        var index = 0, skipped = 0, batchCount = 0, entryCount = 0
+        var paused = false
+        var reading: WorkspaceNode?
+        var waiting: WorkspaceNode?
+        init(_ roots: [WorkspaceNode]) { queue = roots }
+    }
+    private var expansion: Expansion?
+    private var collapsingAll = false
+    var expanding: Bool { expansion?.paused == false }
     private let remove = NSButton(title: "移除", target: nil, action: nil)
     private(set) var roots: [WorkspaceNode] = []
     // Keep each root independent even when one root contains another.
@@ -73,7 +85,10 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
         stack.addArrangedSubview(NSStackView(views: [heading, close]))
         remove.target = self; remove.action = #selector(removeRoot(_:)); remove.isEnabled = false
         stack.addArrangedSubview(NSStackView(views: [NSButton(title: "添加", target: self, action: #selector(add(_:))), remove, NSButton(title: "刷新", target: self, action: #selector(refresh(_:)))]))
-        stack.addArrangedSubview(NSStackView(views: [NSButton(title: "定位当前文件", target: self, action: #selector(locateCurrent(_:))), NSButton(title: "收起全部", target: self, action: #selector(collapseAll(_:)))]))
+        expandButton.target = self
+        expandButton.action = #selector(toggleExpandAll(_:))
+        stack.addArrangedSubview(NSStackView(views: [expandButton, NSButton(title: "收起全部", target: self, action: #selector(collapseAll(_:)))]))
+        stack.addArrangedSubview(NSButton(title: "定位当前文件", target: self, action: #selector(locateCurrent(_:))))
         hidden.target = self; hidden.action = #selector(changeHidden(_:)); stack.addArrangedSubview(hidden)
         outline.identifier = NSUserInterfaceItemIdentifier("workspaceTree")
         let column = NSTableColumn(identifier: .init("workspaceName")); column.title = "文件"; column.width = 230
@@ -91,6 +106,7 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
         view = backdrop
     }
     func setRoots(_ urls: [URL], expansion: [String: [String]] = [:]) {
+        stopExpansion()
         for node in allNodes { node.cancel() }
         roots = WorkspaceDirectory.roots(urls).map { WorkspaceNode(url: $0, name: $0.lastPathComponent.isEmpty ? "/" : $0.lastPathComponent, kind: .folder) }
         expanded = [:]
@@ -100,6 +116,7 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
         pendingLocate = nil; outline.reloadData(); if active { restoreExpansion() }; updateWatching()
     }
     func addFolders(_ urls: [URL]) {
+        stopExpansion()
         let existing = Set(roots.compactMap(\.url))
         var added: [WorkspaceNode] = []
         for url in WorkspaceDirectory.roots(urls) where !existing.contains(url) {
@@ -117,28 +134,39 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
     }
     func setActive(_ enabled: Bool) {
         active = enabled
+        if !enabled { stopExpansion() }
         if enabled { restoreExpansion(); refresh(nil) } else { pendingLocate = nil; for node in allNodes { node.cancel() } }
         updateWatching()
     }
     func setShowHidden(_ enabled: Bool) { hidden.state = enabled ? .on : .off; if active { refresh(nil) } }
     private func updateWatching() {
-        guard monitoring else { return }
+        guard monitoring, !expanding, !collapsingAll else { return }
         var urls = roots.compactMap(\.url)
         if active {
             for row in 0..<outline.numberOfRows { if let node = outline.item(atRow: row) as? WorkspaceNode, node.kind == .folder, outline.isItemExpanded(node), let url = node.url { urls.append(url) } }
         }
         watcher.setDirectories(active ? urls : [])
     }
-    private func load(_ node: WorkspaceNode, force: Bool = false) {
+    private func load(_ node: WorkspaceNode, force: Bool = false, limit: Int? = nil) {
         guard active, node.kind == .folder, let url = node.url, force || (!node.loading && node.children == nil) else { return }
         node.cancel(); node.loading = true; node.error = nil; node.placeholder.name = "正在读取…"
         let run = node.generation, showHidden = hidden.state == .on, token = SearchCancellation(); node.cancellation = token
         message.stringValue = "正在读取 \(node.name)…"; outline.reloadItem(node, reloadChildren: true)
         node.worker.submit(after: 0) { [weak self, weak node] in
-            let result = Result { try WorkspaceDirectory.children(at: url, showHidden: showHidden, cancellation: token) }
+            let result = Result { try WorkspaceDirectory.children(at: url, showHidden: showHidden, cancellation: token, limit: limit) }
             DispatchQueue.main.async { [weak self, weak node] in
-                guard let self, let node, self.active, node.generation == run, !token.isCancelled, self.allNodes.contains(where: { $0 === node }) else { return }
+                guard let self, let node, self.active, node.generation == run, !token.isCancelled, let root = self.rootPath(node), self.expanded[root] != nil else { return }
                 node.loading = false
+                if let job = self.expansion, job.reading === node {
+                    job.reading = nil
+                    if case .failure = result {
+                        node.placeholder.name = "展开以载入"
+                        job.waiting = nil
+                        job.skipped += 1
+                        self.nextFolder(job)
+                        return
+                    }
+                }
                 switch result {
                 case .failure(let error):
                     for child in node.children ?? [] { self.cancelTree(child) }
@@ -158,14 +186,93 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
                     node.placeholder.name = "（空文件夹）"; self.message.stringValue = "\(node.name)：\(entries.count) 项"
                 }
                 self.outline.reloadItem(node, reloadChildren: true)
-                self.restoreExpansion(); self.updateWatching(); self.advanceLocate()
+                if let job = self.expansion, !job.paused {
+                    if job.waiting === node {
+                        job.waiting = nil
+                        self.expandNext(job)
+                    }
+                } else {
+                    self.restoreExpansion(); self.updateWatching(); self.advanceLocate()
+                }
             }
         }
     }
+    @objc func toggleExpandAll(_ sender: Any?) {
+        guard active, !roots.isEmpty else { return }
+        if expanding { stopExpansion(); return }
+        pendingLocate = nil
+        let job = expansion ?? Expansion(roots)
+        expansion = job
+        job.paused = false
+        job.batchCount = 0
+        job.entryCount = 0
+        expandButton.title = "取消展开"
+        expandNext(job)
+    }
+
+    private func stopExpansion() {
+        guard let job = expansion else { return }
+        expansion = nil
+        if let node = job.reading {
+            node.cancel()
+            node.placeholder.name = "展开以载入"
+        }
+        expandButton.title = "展开全部"
+        message.stringValue = "已取消展开"
+        saveExpansion()
+        updateWatching()
+    }
+
+    // Only start one directory read at a time. Yield to events even for cached folders.
+    private func expandNext(_ job: Expansion) {
+        guard expansion === job, !job.paused else { return }
+        if job.index == job.queue.count {
+            stopExpansion()
+            message.stringValue = job.skipped == 0 ? "已展开全部 \(job.index) 个目录" :
+                "跳过 \(job.skipped) 个过大或不可读目录，可单独展开"
+            return
+        }
+        if job.batchCount >= 256 || job.entryCount >= 5000 {
+            job.paused = true
+            expandButton.title = "继续展开"
+            message.stringValue = "已处理 \(job.index) 个目录，点击继续展开"
+            saveExpansion()
+            updateWatching()
+            return
+        }
+        let node = job.queue[job.index]
+        guard node.kind == .folder, outline.row(forItem: node) >= 0 else {
+            job.skipped += 1
+            nextFolder(job)
+            return
+        }
+        if node.loading { job.waiting = node; return }
+        if node.children == nil || node.error != nil {
+            job.waiting = node
+            job.reading = node
+            load(node, force: true, limit: 2000)
+            return
+        }
+        let children = node.children ?? []
+        job.entryCount += children.count
+        job.queue.append(contentsOf: children.filter { $0.kind == .folder })
+        if !outline.isItemExpanded(node) { outline.expandItem(node) }
+        nextFolder(job)
+    }
+
+    private func nextFolder(_ job: Expansion) {
+        job.index += 1
+        job.batchCount += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(1)) { [weak self, weak job] in
+            if let job { self?.expandNext(job) }
+        }
+    }
+
     private func restoreExpansion() {
         for node in allNodes where wantsExpansion(node) && outline.row(forItem: node) >= 0 && !outline.isItemExpanded(node) { outline.expandItem(node) }
     }
     @objc func refresh(_ sender: Any?) {
+        stopExpansion()
         guard active else { return }
         let targets = allNodes.filter { node in node.parent == nil || (wantsExpansion(node) && outline.row(forItem: node) >= 0) }
         for node in targets where node.kind == .folder { load(node, force: true) }
@@ -173,12 +280,22 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
     @objc private func add(_ sender: Any?) { onAdd() }
     @objc private func hide(_ sender: Any?) { onHide() }
     @objc func changeHidden(_ sender: Any?) { onHiddenChanged(hidden.state == .on); refresh(nil) }
-    @objc func collapseAll(_ sender: Any?) { expanded = expanded.mapValues { _ in [] }; saveExpansion(); pendingLocate = nil; outline.collapseItem(nil, collapseChildren: true); updateWatching() }
+    @objc func collapseAll(_ sender: Any?) {
+        collapsingAll = true
+        stopExpansion()
+        expanded = expanded.mapValues { _ in [] }
+        saveExpansion()
+        pendingLocate = nil
+        outline.collapseItem(nil, collapseChildren: true)
+        collapsingAll = false
+        updateWatching()
+    }
     private func cancelTree(_ node: WorkspaceNode) {
         var pending = [node]
         while let child = pending.popLast() { child.cancel(); pending += child.children ?? [] }
     }
     @objc func removeRoot(_ sender: Any?) {
+        stopExpansion()
         guard let node = outline.item(atRow: outline.selectedRow) as? WorkspaceNode, node.parent == nil, roots.contains(where: { $0 === node }) else { return }
         cancelTree(node)
         if let path = node.url?.path { expanded.removeValue(forKey: path) }
@@ -196,7 +313,7 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
         }
     }
     @objc func locateCurrent(_ sender: Any?) { guard let url = currentFile() else { message.stringValue = "请先打开或保存一个文件"; return }; locate(url) }
-    func locate(_ url: URL) { pendingLocate = url.standardizedFileURL; advanceLocate() }
+    func locate(_ url: URL) { stopExpansion(); pendingLocate = url.standardizedFileURL; advanceLocate() }
     private func advanceLocate() {
         guard let target = pendingLocate else { return }
         let candidate = roots.sorted { ($0.url?.pathComponents.count ?? 0) > ($1.url?.pathComponents.count ?? 0) }.first { node in node.url.flatMap { WorkspaceDirectory.relativeComponents(of: target, in: $0) } != nil }
@@ -218,11 +335,13 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
     func outlineViewItemDidExpand(_ notification: Notification) {
         guard let node = notification.userInfo?["NSObject"] as? WorkspaceNode,
               let path = node.url?.path, let root = rootPath(node) else { return }
-        if expanded[root]?.insert(path).inserted == true { saveExpansion() }
+        if expanded[root]?.insert(path).inserted == true && !expanding { saveExpansion() }
         load(node)
         updateWatching()
     }
     func outlineViewItemDidCollapse(_ notification: Notification) {
+        guard !collapsingAll else { return }
+        stopExpansion()
         guard let node = notification.userInfo?["NSObject"] as? WorkspaceNode,
               let path = node.url?.path, let root = rootPath(node) else { return }
         if expanded[root]?.remove(path) != nil { saveExpansion() }
@@ -252,7 +371,7 @@ final class WorkspaceSidebar: NSViewController, NSOutlineViewDataSource, NSOutli
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        for (title, action) in [("打开或展开", #selector(activateSelection(_:))), ("刷新工作区", #selector(refresh(_:))), ("从工作区移除根目录", #selector(removeRoot(_:)))] { let item = menu.addItem(withTitle: title, action: action, keyEquivalent: ""); item.target = self; item.isEnabled = action != #selector(removeRoot(_:)) || (outline.item(atRow: outline.selectedRow) as? WorkspaceNode)?.parent == nil }
+        for (title, action) in [("打开或展开", #selector(activateSelection(_:))), (expandButton.title, #selector(toggleExpandAll(_:))), ("收起全部", #selector(collapseAll(_:))), ("刷新工作区", #selector(refresh(_:))), ("从工作区移除根目录", #selector(removeRoot(_:)))] { let item = menu.addItem(withTitle: title, action: action, keyEquivalent: ""); item.target = self; item.isEnabled = action != #selector(removeRoot(_:)) || (outline.item(atRow: outline.selectedRow) as? WorkspaceNode)?.parent == nil }
     }
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation { DocumentTabView.fileOperation(info) }
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool { guard DocumentTabView.fileOperation(info) == .copy else { return false }; let urls = DocumentTabView.droppedFileURLs(from: info.draggingPasteboard); guard !urls.isEmpty else { return false }; onOpen(urls); return true }

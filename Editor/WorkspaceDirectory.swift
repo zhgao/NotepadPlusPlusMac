@@ -1,8 +1,13 @@
 import Foundation
 
 enum WorkspaceDirectory {
-    enum Failure: LocalizedError { case directoryLink
-        var errorDescription: String? { "目录符号链接暂不展开" }
+    enum Failure: LocalizedError { case directoryLink, tooLarge
+        var errorDescription: String? {
+            switch self {
+            case .directoryLink: return "目录符号链接暂不展开"
+            case .tooLarge: return "目录过大，请单独展开"
+            }
+        }
     }
     enum Kind { case folder, file, symbolicLink }
     struct Entry { let url: URL; let name: String; let kind: Kind }
@@ -16,22 +21,30 @@ enum WorkspaceDirectory {
         guard path.starts(with: parent) else { return nil }
         return Array(path.dropFirst(parent.count))
     }
-    static func children(at url: URL, showHidden: Bool, cancellation: SearchCancellation) throws -> [Entry] {
+    static func children(at url: URL, showHidden: Bool, cancellation: SearchCancellation, limit: Int? = nil) throws -> [Entry] {
         guard !cancellation.isCancelled else { throw CancellationError() }
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         guard attributes[.type] as? FileAttributeType != .typeSymbolicLink else { throw Failure.directoryLink }
         guard attributes[.type] as? FileAttributeType == .typeDirectory else { throw CocoaError(.fileReadUnknown) }
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey]
-        let urls = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: Array(keys), options: showHidden ? [] : [.skipsHiddenFiles])
+        var options: FileManager.DirectoryEnumerationOptions = [.skipsSubdirectoryDescendants]
+        if !showHidden { options.insert(.skipsHiddenFiles) }
+        var failure: Error?
+        guard let urls = FileManager.default.enumerator(at: url, includingPropertiesForKeys: Array(keys),
+            options: options, errorHandler: { _, error in failure = error; return false }) else {
+            throw CocoaError(.fileReadUnknown)
+        }
         var entries: [Entry] = []
-        for (index, child) in urls.enumerated() {
-            if index % 128 == 0 && cancellation.isCancelled { throw CancellationError() }
+        for case let child as URL in urls {
+            if cancellation.isCancelled { throw CancellationError() }
+            if let limit, entries.count >= limit { throw Failure.tooLarge }
             let info = try? child.resourceValues(forKeys: keys)
             if !showHidden && (child.lastPathComponent.hasPrefix(".") || info?.isHidden == true) { continue }
             let kind: Kind = info?.isSymbolicLink == true ? .symbolicLink : (info?.isDirectory == true ? .folder : .file)
             entries.append(Entry(url: child.standardizedFileURL, name: child.lastPathComponent, kind: kind))
         }
         guard !cancellation.isCancelled else { throw CancellationError() }
+        if let failure { throw failure }
         return entries.sorted { first, second in
             if (first.kind == .folder) != (second.kind == .folder) { return first.kind == .folder }
             let result = first.name.localizedStandardCompare(second.name)
