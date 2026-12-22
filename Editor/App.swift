@@ -486,7 +486,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
     var bookmarkLineGeneration = 0
     var bookmarkLineCancellation: SearchCancellation?
     var pendingBookmarkLineOperation: Int?
-    var bookmarkPasteboard = NSPasteboard.general
+    var bookmarkPasteboard: BookmarkClipboard = SystemBookmarkClipboard()
     var workspaceSplit: NSSplitViewController?
     var workspaceSidebar: WorkspaceSidebar?
     var documentList: DocumentList?
@@ -1135,7 +1135,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         if menuItem.action == #selector(cancelBookmarkLineOperation(_:)) { return pendingBookmarkLineOperation != nil }
         if menuItem.action == #selector(copyBookmarkedLines(_:)) { return documents.indices.contains(current) && !documents[current].bookmarks.lines.isEmpty }
         if [#selector(cutBookmarkedLines(_:)), #selector(removeBookmarkedLines(_:)), #selector(pasteBookmarkedLines(_:))].contains(menuItem.action) {
-            return documents.indices.contains(current) && editors[current].isEditable && !documents[current].bookmarks.lines.isEmpty && (menuItem.action != #selector(pasteBookmarkedLines(_:)) || bookmarkPasteboard.availableType(from: [.string]) != nil)
+            return documents.indices.contains(current) && editors[current].isEditable && !documents[current].bookmarks.lines.isEmpty && (menuItem.action != #selector(pasteBookmarkedLines(_:)) || bookmarkPasteboard.readString() != nil)
         }
         if menuItem.action == #selector(removeUnbookmarkedLines(_:)) { return editors.indices.contains(current) && editors[current].isEditable }
         if [#selector(convertSelectedCase(_:)), #selector(uppercaseSelection(_:)), #selector(lowercaseSelection(_:))].contains(menuItem.action) {

@@ -5,7 +5,7 @@ extension App {
     @objc func removeBookmarkedLines(_ sender: Any?) { applyBookmarkLineOperation(.removeMarked) }
     @objc func removeUnbookmarkedLines(_ sender: Any?) { applyBookmarkLineOperation(.removeUnmarked) }
     @objc func pasteBookmarkedLines(_ sender: Any?) {
-        guard let value = bookmarkPasteboard.string(forType: .string) else { status.stringValue = "剪贴板没有文本"; return }
+        guard let value = bookmarkPasteboard.readString() else { status.stringValue = "剪贴板没有文本"; return }
         applyBookmarkLineOperation(.paste(value))
     }
     @objc func cancelBookmarkLineOperation(_ sender: Any?) {
@@ -32,8 +32,7 @@ extension App {
             case .failure(let error): self.status.stringValue = error.localizedDescription
             case .success(let prepared):
                 if let copied = prepared.copiedText {
-                    board.clearContents()
-                    guard board.setString(copied, forType: .string) else { self.status.stringValue = "无法写入剪贴板，原文已保留"; return }
+                    guard board.writeString(copied) else { self.status.stringValue = "无法写入剪贴板，原文已保留"; return }
                 }
                 if let plan = prepared.plan {
                     let removed = Set(bookmarks.compactMap { prepared.removedLines.contains($0.value) ? $0.key : nil })

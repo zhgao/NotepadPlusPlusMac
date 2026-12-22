@@ -63,7 +63,8 @@ extension App {
         for (index, doc) in documents.enumerated() where doc.logMonitor != nil && (!currentOnly || index == current) {
             if let url = doc.url, included(url) { readLog(index) }
         }
-        guard window?.isKeyWindow == true, NSApp.modalWindow == nil else { deferUntilForeground(); return }
+        let injectedHandler = externalBatchHandler != nil || externalChangeHandler != nil
+        guard injectedHandler || (window?.isKeyWindow == true && NSApp.modalWindow == nil) else { deferUntilForeground(); return }
         guard !externalCheckRunning else { externalCheckPending = true; return }
         let onlyCurrent = currentOnly && !externalCheckPending
         deferredExternalCheck?.cancel()
@@ -98,7 +99,8 @@ extension App {
     }
 
     private func handleChanges(_ results: [ExternalChange]) {
-        guard window?.isKeyWindow == true, NSApp.modalWindow == nil else {
+        let injectedHandler = externalBatchHandler != nil || externalChangeHandler != nil
+        guard injectedHandler || (window?.isKeyWindow == true && NSApp.modalWindow == nil) else {
             externalCheckRunning = false
             deferUntilForeground()
             return
