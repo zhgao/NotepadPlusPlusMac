@@ -62,13 +62,23 @@ enum SyntaxHighlighter {
         if foldOnly { pattern = "(?<comment>\(comment))|(?<string>\(string))" }
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let ns = text as NSString
-        let ordinary: [Token] = regex.matches(in: source, range: NSRange(location: 0, length: ns.length)).compactMap { m in
-            if m.range(withName: "comment").location != NSNotFound { return Token(range: m.range, kind: .comment) }
-            if m.range(withName: "string").location != NSNotFound { return Token(range: m.range, kind: .string) }
-            if m.range(withName: "number").location != NSNotFound { return Token(range: m.range, kind: .number) }
-            let word = ns.substring(with: m.range); let key = language == .sql ? word.uppercased() : word
-            return words[language]?.contains(key) == true ? Token(range: m.range, kind: .keyword) : nil
+        var ordinary: [Token] = []
+        regex.enumerateMatches(in: source, options: [.reportProgress], range: NSRange(location: 0, length: ns.length)) { m, _, stop in
+            if cancellation?.isCancelled == true { stop.pointee = true; return }
+            guard let m else { return }
+            let kind: Kind
+            if m.range(withName: "comment").location != NSNotFound { kind = .comment }
+            else if m.range(withName: "string").location != NSNotFound { kind = .string }
+            else if m.range(withName: "number").location != NSNotFound { kind = .number }
+            else {
+                let word = ns.substring(with: m.range)
+                let key = language == .sql ? word.uppercased() : word
+                guard words[language]?.contains(key) == true else { return }
+                kind = .keyword
+            }
+            ordinary.append(Token(range: m.range, kind: kind))
         }
+        guard cancellation?.isCancelled != true else { return [] }
         guard !literals.isEmpty else { return ordinary }
         return (literals + ordinary).sorted { $0.range.location < $1.range.location }
     }

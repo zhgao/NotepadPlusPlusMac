@@ -61,7 +61,8 @@ import AppKit
         precondition(ns.length > 500_000)
         load(sql, .sql)
         wait("background SQL folding") { view.folding.blocks.count == 3 }
-        precondition(layout.allowsNonContiguousLayout && !view.hasSyntaxColors)
+        precondition(layout.allowsNonContiguousLayout)
+        wait("visible SQL coloring") { view.hasSyntaxColors && view.viewportSyntax != nil }
         precondition(view.folding.blocks[1]?.level == 2 && view.folding.blocks[20006]?.last == 20008)
         let after = ns.range(of: "SELECT 42").location
         func y(_ position: Int) -> CGFloat {
@@ -112,9 +113,9 @@ import AppKit
             + String(repeating: " ", count: remainder % 100)
         load(exact, .swift)
         wait("exact limit") { view.folding.blocks[0]?.last == 2 }
-        precondition(!view.hasSyntaxColors)
+        wait("visible Swift coloring") { view.hasSyntaxColors && view.viewportSyntax != nil }
         load(exact + " ", .swift)
-        precondition(view.folding.blocks.isEmpty && layout.allowsNonContiguousLayout)
+        precondition(view.folding.blocks.isEmpty && layout.allowsNonContiguousLayout && !view.hasSyntaxColors && view.viewportSyntax == nil)
         load(sql, .sql)
         let prior = doc.syntaxCancellation!
         load("SELECT 2;", .sql)

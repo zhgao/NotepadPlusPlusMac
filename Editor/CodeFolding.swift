@@ -369,8 +369,15 @@ extension SQLTextView {
         let all = NSRange(location: 0, length: storage.length)
         manager.invalidateGlyphs(forCharacterRange: all, changeInLength: 0, actualCharacterRange: nil)
         manager.invalidateLayout(forCharacterRange: all, actualCharacterRange: nil)
+        // Resolve long hidden runs before TextKit requests layout in smaller
+        // chunks. Otherwise the typesetter can see a partial null-glyph run.
+        for range in folding.hidden.rangeView where range.count > 8192 {
+            manager.ensureGlyphs(forCharacterRange: NSRange(range))
+        }
         needsDisplay = true
         enclosingScrollView?.verticalRulerView?.needsDisplay = true
+        viewportSyntax?.invalidate(self)
+        if let viewportSyntax { viewportSyntax.schedule(self) }
     }
 
     func revealFold(_ range: NSRange) {

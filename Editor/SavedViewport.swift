@@ -17,6 +17,7 @@ extension SQLTextView {
     @objc func userScrolled(_ notification: Notification) { zoomAnchor = nil; pendingViewport?.follow = false }
 
     @objc func viewportChanged(_ notification: Notification) {
+        viewportSyntax?.schedule(self)
         scheduleZoomCorrection()
         onViewportChange?()
     }

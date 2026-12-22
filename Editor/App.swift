@@ -63,6 +63,7 @@ final class SQLTextView: NSTextView {
     var onViewportChange: (() -> Void)?
     // Avoid touching temporary attributes across the entire buffer when none were applied.
     var hasSyntaxColors = false
+    var viewportSyntax: ViewportSyntax?
     var hasSQLColors = false
     var multipleSelections: [MultiSelection.Selection]?
     var updatingMultipleSelections = false
@@ -109,7 +110,12 @@ final class SQLTextView: NSTextView {
         if !updatingMultipleSelections { keyboardRectangle = nil; multipleSelections = nil; needsDisplay = true }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
     }
-    override func draw(_ dirtyRect: NSRect) { super.draw(dirtyRect); drawVerticalEdges(dirtyRect); drawAdditionalSelections() }
+    override func draw(_ dirtyRect: NSRect) {
+        viewportSyntax?.schedule(self)
+        super.draw(dirtyRect)
+        drawVerticalEdges(dirtyRect)
+        drawAdditionalSelections()
+    }
     override func didChangeText() {
         if folding.needsRelayout { setFolds(folding.collapsed) }
         columnSelectionAnchor = nil
@@ -1175,30 +1181,35 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         }
         updateLayoutMode(editor)
         guard let layout = editor.layoutManager else { return }
+        (editor as? SQLTextView)?.viewportSyntax = nil
         if (editor as? SQLTextView)?.hasSyntaxColors != false {
             layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: length))
             (editor as? SQLTextView)?.hasSyntaxColors = false
         }
         guard language != .plain, length <= Self.foldLimit else { return }
-        let foldOnly = length > Self.syntaxLimit
+        let viewportOnly = length > Self.syntaxLimit
         let cancellation = SearchCancellation()
         document.syntaxCancellation = cancellation
-        document.syntaxWorker.submit(after: foldOnly ? 0.3 : 0.15) { [weak editor, weak document] in
+        document.syntaxWorker.submit(after: viewportOnly ? 0.3 : 0.15) { [weak editor, weak document] in
             guard !cancellation.isCancelled else { return }
-            let structure = SyntaxHighlighter.tokens(in: text, language: language, foldOnly: foldOnly, cancellation: cancellation)
+            let structure = SyntaxHighlighter.tokens(in: text, language: language, cancellation: cancellation)
             guard !cancellation.isCancelled else { return }
             let blocks = FoldBlock.parse(text, language: language, tokens: structure, cancellation: cancellation)
             guard !cancellation.isCancelled else { return }
-            let tokens = foldOnly ? [] : structure
+            let viewport = viewportOnly && !structure.isEmpty ? ViewportSyntax(structure) : nil
+            let tokens = viewportOnly ? [] : structure
             DispatchQueue.main.async { [weak editor, weak document] in
                 guard let editor, let document, document.syntaxGeneration == generation, editor.string.utf16.elementsEqual(text.utf16), let layout = editor.layoutManager else { return }
                 (editor as? SQLTextView)?.installFolds(blocks)
                 (editor as? SQLTextView)?.restoreParsedFolds(language: language)
+                if let viewport, let view = editor as? SQLTextView {
+                    view.viewportSyntax = viewport
+                    viewport.schedule(view)
+                    return
+                }
                 (editor as? SQLTextView)?.hasSyntaxColors = !tokens.isEmpty
                 for token in tokens {
-                    let color: NSColor
-                    switch token.kind { case .keyword: color = .systemBlue; case .string: color = .systemRed; case .number: color = .systemPurple; case .comment: color = .systemGreen }
-                    layout.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: token.range)
+                    layout.addTemporaryAttribute(.foregroundColor, value: token.kind.color, forCharacterRange: token.range)
                 }
             }
         }
@@ -1639,6 +1650,7 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.layoutManager?.delegate = editor.folding
         editor.textStorage?.delegate = editor.folding
         editor.folding.onCharactersChanged = { [weak editor, weak doc] range, delta in
+            editor?.viewportSyntax = nil
             editor?.zoomAnchor = nil
             editor?.pendingViewport = nil
             (editor?.enclosingScrollView?.verticalRulerView as? LineRuler)?.charactersChanged(in: range, delta: delta)
@@ -1650,7 +1662,11 @@ final class App: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSTabViewD
         editor.layoutManager?.showsInvisibleCharacters = showsWhitespace
         let ruler = LineRuler(scrollView: scroll, editor: editor); ruler.document = doc; ruler.bookmarkMenu = { [weak self] in self?.makeBookmarkMenu() }; scroll.verticalRulerView = ruler; scroll.hasVerticalRuler = true; scroll.rulersVisible = true
         editor.onFoldChange = { [weak self, weak editor] in
-            if let editor { self?.updateLayoutMode(editor) }
+            if let editor {
+                self?.updateLayoutMode(editor)
+                editor.viewportSyntax?.invalidate(editor)
+                editor.viewportSyntax?.schedule(editor)
+            }
         }
         editor.onViewportChange = { [weak self, weak doc] in
             if doc?.dirty == true && self?.recoverySessionLock != nil { self?.scheduleRecovery() }

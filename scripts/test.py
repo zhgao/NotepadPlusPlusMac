@@ -22,7 +22,16 @@ if not tests:
     parser.error("No tests selected. AppKit tests require --ui.")
 
 def run(command):
-    result = subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        result = subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=90)
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or b""
+        if isinstance(output, bytes):
+            output = output.decode(errors="replace")
+        print(output, flush=True)
+        print(f"Timed out after {error.timeout}s: {command[-1]}", flush=True)
+        raise SystemExit(124)
     if result.returncode:
         print(result.stdout, flush=True)
         raise SystemExit(result.returncode)
